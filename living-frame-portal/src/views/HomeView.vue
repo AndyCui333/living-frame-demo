@@ -1,31 +1,9 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
-import { portalApi } from '../api'
 import { openChat } from '../chatState'
 
-const tickets = ref([])
-const activeCount = computed(() => tickets.value.filter((ticket) => ['ASSIGNED', 'PROCESSING', 'PENDING', 'WAIT_CONFIRM'].includes(ticket.status)).length)
-
-async function loadTickets() {
-  try {
-    tickets.value = await portalApi.tickets()
-  } catch {
-    tickets.value = []
-  }
+function contact() {
+  openChat()
 }
-
-function contact(type = 'CHAT', history = false) {
-  openChat(type, history)
-}
-
-function formatDate(value) {
-  if (!value) return ''
-  const date = new Date(value.replace(' ', 'T'))
-  if (Number.isNaN(date.getTime())) return value
-  return new Intl.DateTimeFormat('zh-CN', { month: '2-digit', day: '2-digit' }).format(date)
-}
-
-onMounted(loadTickets)
 </script>
 
 <template>
@@ -35,8 +13,7 @@ onMounted(loadTickets)
       <div class="hero-copy">
         <span class="hero-kicker">LIVING FRAME SERVICE</span>
         <h2>有问题，<br />随时找我们。</h2>
-        <p>在线客服为你创建专属工单，技术问题也会被认真对待。</p>
-        <button type="button" class="hero-button" @click="contact('CHAT')">
+        <button type="button" class="hero-button" @click="contact()">
           开始咨询
           <svg viewBox="0 0 24 24"><path d="M5 12h13M13 6l6 6-6 6" /></svg>
         </button>
@@ -68,48 +45,16 @@ onMounted(loadTickets)
       <span>为你精选</span>
     </div>
     <section class="quick-grid">
-      <button type="button" class="quick-card" @click="contact('CHAT')">
-        <span class="quick-icon blue">
+      <button type="button" class="quick-card" @click="contact()">
+        <span class="quick-icon">
           <svg viewBox="0 0 24 24"><path d="M5 6.5h14v9H9l-4 3v-12Z" /><path d="M8.5 10h7M8.5 13h4" /></svg>
         </span>
-        <strong>在线客服</strong>
-        <span>即时沟通，创建工单</span>
-      </button>
-      <button type="button" class="quick-card" @click="contact('CHAT', true)">
-        <span class="quick-icon mint">
-          <svg viewBox="0 0 24 24"><path d="M6 4h12v16H6z" /><path d="M9 8h6M9 12h6M9 16h4" /></svg>
+        <span class="quick-copy">
+          <strong>在线客服</strong>
+          <span>智能客服接待，可转人工</span>
         </span>
-        <strong>我的工单</strong>
-        <span>查看全部工单记录</span>
+        <svg class="quick-chevron" viewBox="0 0 24 24"><path d="m9 5 7 7-7 7" /></svg>
       </button>
-    </section>
-
-    <div class="section-title">
-      <strong>最近进展</strong>
-      <button type="button" class="link-button" @click="contact('CHAT', true)">全部工单</button>
-    </div>
-    <section class="recent-card card">
-      <div v-if="activeCount" class="recent-summary">
-        <span class="pulse-dot"></span>
-        <div>
-          <strong>{{ activeCount }} 个工单正在处理中</strong>
-          <span>客服回复后会在这里提醒你</span>
-        </div>
-        <button type="button" class="ghost-button" @click="contact('CHAT', true)">查看</button>
-      </div>
-      <div v-else class="recent-empty">
-        <span>还没有进行中的工单</span>
-        <button type="button" class="text-link" @click="contact('CHAT')">发起咨询</button>
-      </div>
-      <div v-for="ticket in tickets.slice(0, 2)" :key="ticket.id" class="recent-item" @click="contact('CHAT', true)">
-        <div>
-          <strong>{{ ticket.title }}</strong>
-          <span>{{ ticket.ticketNo }} · {{ formatDate(ticket.updatedAt) }}</span>
-        </div>
-        <span class="recent-status" :class="ticket.status.toLowerCase()">
-          {{ ticket.status === 'ARCHIVED' ? '已完结' : ticket.status === 'WAIT_CONFIRM' ? '待确认' : ticket.status === 'PROCESSING' ? '沟通中' : ticket.status === 'ASSIGNED' ? '已接单' : '等待中' }}
-        </span>
-      </div>
     </section>
   </div>
 </template>
@@ -125,15 +70,126 @@ onMounted(loadTickets)
 .home-hero {
   position: relative;
   display: flex;
-  min-height: 218px;
+  align-items: center;
+  gap: 12px;
   margin-top: 8px;
+  padding: 18px;
   overflow: hidden;
-  border-radius: 24px;
+  border-radius: 22px;
   color: #ffffff;
   background:
     radial-gradient(circle at 92% 12%, rgba(124, 92, 255, 0.55), transparent 34%),
     linear-gradient(135deg, #18234a 0%, #253a8f 55%, #4f47d8 100%);
-  box-shadow: 0 20px 44px rgba(31, 47, 119, 0.3);
+  box-shadow: 0 18px 38px rgba(31, 47, 119, 0.24);
+}
+
+.hero-glow {
+  position: absolute;
+  top: -70px;
+  right: -40px;
+  width: 150px;
+  height: 150px;
+  border-radius: 50%;
+  background: rgba(255, 255, 255, 0.2);
+  filter: blur(6px);
+}
+
+.hero-copy {
+  position: relative;
+  z-index: 2;
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  align-items: flex-start;
+  min-width: 0;
+}
+
+.hero-kicker {
+  color: rgba(255, 255, 255, 0.7);
+  font-size: 8px;
+  letter-spacing: 0.16em;
+}
+
+.hero-copy h2 {
+  margin: 7px 0 0;
+  font-size: 17px;
+  font-weight: 750;
+  letter-spacing: -0.03em;
+  line-height: 1.24;
+}
+
+.hero-button {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 30px;
+  margin-top: 12px;
+  padding: 0 12px;
+  border: 1px solid rgba(255, 255, 255, 0.28);
+  border-radius: 10px;
+  color: #ffffff;
+  background: rgba(255, 255, 255, 0.16);
+  font-size: 10px;
+  cursor: pointer;
+}
+
+.hero-button svg {
+  width: 13px;
+  height: 13px;
+  fill: none;
+  stroke: currentColor;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  stroke-width: 1.8;
+}
+
+.hero-orbit {
+  position: relative;
+  z-index: 2;
+  width: 84px;
+  height: 84px;
+  flex: 0 0 84px;
+}
+
+.orbit-ring {
+  position: absolute;
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  border-radius: 50%;
+}
+
+.ring-one {
+  inset: 4px;
+}
+
+.ring-two {
+  inset: 18px;
+}
+
+.orbit-center {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  display: grid;
+  place-items: center;
+  width: 42px;
+  height: 42px;
+  transform: translate(-50%, -50%);
+  border: 1px solid rgba(255, 255, 255, 0.34);
+  border-radius: 14px;
+  color: #ffffff;
+  background: rgba(255, 255, 255, 0.18);
+  box-shadow: 0 12px 28px rgba(39, 39, 131, 0.24);
+  backdrop-filter: blur(8px);
+}
+
+.orbit-center svg {
+  width: 20px;
+  height: 20px;
+  fill: none;
+  stroke: currentColor;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  stroke-width: 1.5;
 }
 
 .service-status {
@@ -183,190 +239,43 @@ onMounted(loadTickets)
   white-space: nowrap;
 }
 
-.hero-glow {
-  position: absolute;
-  top: -80px;
-  right: -40px;
-  width: 220px;
-  height: 220px;
-  border-radius: 50%;
-  background: rgba(255, 255, 255, 0.2);
-  filter: blur(6px);
-}
-
-.hero-copy {
-  position: relative;
-  z-index: 2;
-  display: flex;
-  flex: 1;
-  flex-direction: column;
-  align-items: flex-start;
-  padding: 24px 20px;
-}
-
-.hero-kicker {
-  color: rgba(255, 255, 255, 0.7);
-  font-size: 8px;
-  letter-spacing: 0.16em;
-}
-
-.hero-copy h2 {
-  margin: 9px 0 8px;
-  font-size: 26px;
-  font-weight: 750;
-  letter-spacing: -0.03em;
-  line-height: 1.22;
-}
-
-.hero-copy p {
-  max-width: 230px;
-  margin: 0;
-  color: rgba(255, 255, 255, 0.76);
-  font-size: 10px;
-  line-height: 1.7;
-}
-
-.hero-button {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  height: 34px;
-  margin-top: 17px;
-  padding: 0 13px;
-  border: 1px solid rgba(255, 255, 255, 0.28);
-  border-radius: 10px;
-  color: #ffffff;
-  background: rgba(255, 255, 255, 0.16);
-  font-size: 10px;
-  cursor: pointer;
-}
-
-.hero-button svg {
-  width: 14px;
-  height: 14px;
-  fill: none;
-  stroke: currentColor;
-  stroke-linecap: round;
-  stroke-linejoin: round;
-  stroke-width: 1.8;
-}
-
-.hero-orbit {
-  position: absolute;
-  top: 50%;
-  right: 12px;
-  width: 148px;
-  height: 148px;
-  transform: translateY(-50%);
-}
-
-.orbit-ring {
-  position: absolute;
-  border: 1px solid rgba(255, 255, 255, 0.18);
-  border-radius: 50%;
-}
-
-.ring-one {
-  inset: 8px;
-}
-
-.ring-two {
-  inset: 28px;
-}
-
-.orbit-center {
-  position: absolute;
-  top: 50%;
-  left: 50%;
-  display: grid;
-  place-items: center;
-  width: 62px;
-  height: 62px;
-  transform: translate(-50%, -50%);
-  border: 1px solid rgba(255, 255, 255, 0.34);
-  border-radius: 20px;
-  color: #ffffff;
-  background: rgba(255, 255, 255, 0.18);
-  box-shadow: 0 12px 28px rgba(39, 39, 131, 0.24);
-  backdrop-filter: blur(8px);
-}
-
-.orbit-center svg {
-  width: 27px;
-  height: 27px;
-  fill: none;
-  stroke: currentColor;
-  stroke-linecap: round;
-  stroke-linejoin: round;
-  stroke-width: 1.5;
-}
-
 .quick-grid {
   display: grid;
-  grid-template-columns: 1fr 1fr;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 10px;
 }
 
 .quick-card {
   position: relative;
   display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  min-height: 116px;
-  padding: 15px;
-  border: 1px solid rgba(230, 235, 244, 0.9);
-  border-radius: 18px;
-  background: linear-gradient(145deg, #ffffff, #fbfcff);
-  box-shadow: 0 8px 22px rgba(48, 66, 103, 0.06);
+  align-items: center;
+  gap: 10px;
+  padding: 13px 12px;
+  border: 1px solid #e8eef7;
+  border-radius: 16px;
+  background: linear-gradient(160deg, #ffffff 0%, #f5f8ff 100%);
+  box-shadow: 0 10px 24px rgba(48, 66, 103, 0.07);
   text-align: left;
   cursor: pointer;
-  transition: transform 0.18s ease, box-shadow 0.18s ease;
-}
-
-.quick-card::after {
-  position: absolute;
-  top: 17px;
-  right: 16px;
-  width: 7px;
-  height: 7px;
-  border-top: 1.5px solid #c3ccda;
-  border-right: 1.5px solid #c3ccda;
-  content: "";
-  transform: rotate(45deg);
+  transition: transform 0.18s ease, box-shadow 0.18s ease, border-color 0.18s ease;
 }
 
 .quick-card:hover {
   transform: translateY(-2px);
-  box-shadow: 0 12px 26px rgba(48, 66, 103, 0.1);
+  border-color: #d9e3ff;
+  box-shadow: 0 14px 30px rgba(79, 107, 251, 0.13);
 }
 
 .quick-icon {
   display: grid;
   place-items: center;
-  width: 38px;
-  height: 38px;
-  margin-bottom: 10px;
+  width: 36px;
+  height: 36px;
+  flex: 0 0 36px;
   border-radius: 12px;
-}
-
-.quick-icon.blue {
   color: #4f6bfb;
-  background: #eef2ff;
-}
-
-.quick-icon.purple {
-  color: #8b5cf6;
-  background: #f5efff;
-}
-
-.quick-icon.mint {
-  color: #17a77c;
-  background: #eafaf4;
-}
-
-.quick-icon.amber {
-  color: #d4952c;
-  background: #fff7e8;
+  background: linear-gradient(145deg, #eef2ff, #e1e9ff);
+  box-shadow: inset 0 0 0 1px rgba(79, 107, 251, 0.08);
 }
 
 .quick-icon svg {
@@ -379,141 +288,47 @@ onMounted(loadTickets)
   stroke-width: 1.6;
 }
 
-.quick-card strong {
-  color: #263042;
-  font-size: 12px;
-}
-
-.quick-card > span:last-child {
-  margin-top: 4px;
-  color: #9aa3b5;
-  font-size: 9px;
-  line-height: 1.5;
-}
-
-.link-button {
-  border: 0;
-  color: #4f6bfb;
-  background: transparent;
-  font-size: 10px;
-  cursor: pointer;
-}
-
-.recent-card {
-  overflow: hidden;
-}
-
-.recent-summary {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  padding: 14px;
-  border-bottom: 1px solid #f1f3f7;
-  background: linear-gradient(90deg, #f7f9ff, #ffffff);
-}
-
-.pulse-dot {
-  width: 8px;
-  height: 8px;
-  flex: 0 0 8px;
-  border-radius: 50%;
-  background: #4f6bfb;
-  box-shadow: 0 0 0 5px rgba(79, 107, 251, 0.09);
-}
-
-.recent-summary > div {
+.quick-copy {
   display: flex;
   flex: 1;
-  flex-direction: column;
-  gap: 3px;
-}
-
-.recent-summary strong {
-  color: #303b50;
-  font-size: 11px;
-}
-
-.recent-summary span {
-  color: #9aa3b5;
-  font-size: 9px;
-}
-
-.recent-summary .ghost-button {
-  height: 30px;
-  padding: 0 10px;
-  font-size: 10px;
-}
-
-.recent-empty {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  padding: 18px 14px;
-  border-bottom: 1px solid #f1f3f7;
-  color: #9aa3b5;
-  font-size: 11px;
-}
-
-.text-link {
-  border: 0;
-  color: #4f6bfb;
-  background: transparent;
-  font-size: 10px;
-  cursor: pointer;
-}
-
-.recent-item {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  padding: 13px 14px;
-  border-bottom: 1px solid #f4f6fa;
-  cursor: pointer;
-}
-
-.recent-item:last-child {
-  border-bottom: 0;
-}
-
-.recent-item > div {
-  display: flex;
   flex-direction: column;
   gap: 3px;
   min-width: 0;
 }
 
-.recent-item strong {
+.quick-copy strong {
   overflow: hidden;
-  color: #394357;
-  font-size: 11px;
+  color: #1c2740;
+  font-size: 12.5px;
+  font-weight: 650;
+  letter-spacing: -0.01em;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-.recent-item span {
-  color: #a4adbb;
+.quick-copy span {
+  overflow: hidden;
+  color: #8b95a7;
   font-size: 9px;
-}
-
-.recent-status {
-  padding: 3px 7px;
-  border-radius: 7px;
-  color: #8d96a8;
-  background: #f3f5f8;
-  font-size: 9px;
+  line-height: 1.5;
+  text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-.recent-status.assigned,
-.recent-status.processing {
-  color: #4f6bfb;
-  background: #eef2ff;
+.quick-chevron {
+  width: 13px;
+  height: 13px;
+  flex: 0 0 13px;
+  fill: none;
+  stroke: #b9c3d4;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  stroke-width: 2;
+  transition: transform 0.18s ease, stroke 0.18s ease;
 }
 
-.recent-status.archived {
-  color: #5f8a70;
-  background: #effaf2;
+.quick-card:hover .quick-chevron {
+  transform: translateX(2px);
+  stroke: #4f6bfb;
 }
-
 </style>

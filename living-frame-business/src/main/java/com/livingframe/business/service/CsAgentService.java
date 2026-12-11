@@ -29,7 +29,7 @@ import java.util.concurrent.ThreadLocalRandom;
 @RequiredArgsConstructor
 public class CsAgentService {
 
-    public static final int MAX_CONCURRENT = 5;
+    public static final int MAX_CONCURRENT = 3;
     private static final long ONLINE_TIMEOUT_SECONDS = 120;
 
     private final CsAgentProfileMapper agentMapper;
@@ -88,7 +88,7 @@ public class CsAgentService {
     }
 
     /**
-     * 选择在线且未满 5 个会话的坐席。
+     * 选择在线且未满 3 个会话的坐席。
      */
     public CsAgentProfile findAvailableOnline(String serviceType) {
         List<CsAgentProfile> candidates = new ArrayList<>();
@@ -102,14 +102,6 @@ public class CsAgentService {
             }
         }
         return random(candidates);
-    }
-
-    public CsAgentProfile findRandomByType(String serviceType) {
-        List<CsAgentProfile> candidates = agentMapper.listActiveAgents().stream()
-                .filter(profile -> serviceType.equals(profile.getServiceType()))
-                .filter(profile -> activeCount(profile.getUserId()) < MAX_CONCURRENT)
-                .toList();
-        return random(new ArrayList<>(candidates));
     }
 
     public boolean isOnlineAgent(CsAgentProfile profile) {

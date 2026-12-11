@@ -1,10 +1,12 @@
 package com.livingframe.ai.tool;
 
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
+import com.livingframe.business.dto.CsRankingView;
 import com.livingframe.business.entity.BizUser;
 import com.livingframe.business.entity.CsTicket;
 import com.livingframe.business.mapper.BizUserMapper;
 import com.livingframe.business.mapper.CsTicketMapper;
+import com.livingframe.business.service.CsTicketService;
 import com.livingframe.system.entity.SysBlacklist;
 import com.livingframe.system.entity.SysRole;
 import com.livingframe.system.mapper.SysBlacklistMapper;
@@ -15,6 +17,7 @@ import org.springframework.ai.tool.annotation.Tool;
 import org.springframework.stereotype.Component;
 
 import java.time.LocalDateTime;
+import java.util.List;
 import java.util.stream.Collectors;
 
 /**
@@ -31,6 +34,7 @@ public class SystemTools {
     private final BizUserMapper bizUserMapper;
     private final SysBlacklistMapper blacklistMapper;
     private final CsTicketMapper ticketMapper;
+    private final CsTicketService ticketService;
 
     @Tool(description = "统计后台管理员账号数量")
     public String countAdminUsers() {
@@ -78,5 +82,26 @@ public class SystemTools {
         Long count = ticketMapper.selectCount(Wrappers.<CsTicket>lambdaQuery()
                 .eq(CsTicket::getStatus, "ARCHIVED"));
         return "已经归档完成的工单数量为 " + (count == null ? 0 : count);
+    }
+
+    @Tool(description = "查询客服排行榜、客服排名或客服业绩对比：按已完结工单数量排序，返回排名、客服姓名、服务类型、已处理工单数、平均评分和评价数")
+    public String customerServiceRanking() {
+        List<CsRankingView> ranking = ticketService.ranking();
+        if (ranking.isEmpty()) {
+            return "当前系统中还没有客服坐席记录，无法生成排行榜。";
+        }
+        StringBuilder table = new StringBuilder("客服排行榜（按已完结工单数量排序）：\n\n");
+        table.append("| 排名 | 客服 | 服务类型 | 已处理工单 | 平均评分 | 评价数 |\n");
+        table.append("| --- | --- | --- | --- | --- | --- |\n");
+        for (CsRankingView item : ranking) {
+            table.append("| ").append(item.rank())
+                    .append(" | ").append(item.name())
+                    .append(" | ").append("TECH".equals(item.serviceType()) ? "技术客服" : "聊天客服")
+                    .append(" | ").append(item.processedCount())
+                    .append(" | ").append(item.ratingCount() == 0 ? "-" : String.format("%.1f", item.averageRating()))
+                    .append(" | ").append(item.ratingCount())
+                    .append(" |\n");
+        }
+        return table.toString();
     }
 }

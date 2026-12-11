@@ -41,7 +41,7 @@ public class SecurityConfig {
                 .authorizeHttpRequests(auth -> auth
                         .requestMatchers(HttpMethod.OPTIONS, "/**").permitAll()
                         .requestMatchers(
-                                "/api/auth/captcha",
+                                "/api/auth/captcha/**",
                                 "/api/auth/login",
                                 "/api/biz/auth/login",
                                 "/api/system/files/media",

@@ -1,9 +1,20 @@
 import { http } from './request'
-import type { CaptchaResult, LoginPayload, LoginResult, MeInfo, MenuNode } from '@/types/api'
+import type {
+  CaptchaResult,
+  CaptchaVerifyPayload,
+  LoginPayload,
+  LoginResult,
+  MeInfo,
+  MenuNode,
+} from '@/types/api'
 import { toId } from '@/utils/id'
 
 export function getCaptcha(): Promise<CaptchaResult> {
   return http.get<CaptchaResult>('/auth/captcha')
+}
+
+export function verifyCaptcha(payload: CaptchaVerifyPayload): Promise<boolean> {
+  return http.post<boolean>('/auth/captcha/verify', payload)
 }
 
 export async function login(payload: LoginPayload): Promise<LoginResult> {

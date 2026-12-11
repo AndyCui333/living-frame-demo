@@ -44,8 +44,12 @@ service.interceptors.response.use(
     const status = error?.response?.status as number | undefined
     const body = error?.response?.data as ApiResponse<unknown> | undefined
     if (status === 401) {
+      // 主动退出后 token 已被清除，此时迟到的 401 不再提示，避免被误认为报错
+      const loggedIn = !!getToken()
       removeToken()
-      ElMessage.error('登录已过期，请重新登录')
+      if (loggedIn) {
+        ElMessage.error('登录已过期，请重新登录')
+      }
       if (!window.location.pathname.startsWith('/login')) {
         window.location.replace('/login')
       }

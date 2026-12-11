@@ -1,6 +1,7 @@
 package com.livingframe.business.dto;
 
 import jakarta.validation.constraints.NotBlank;
+import jakarta.validation.constraints.NotNull;
 
 public record BizLoginRequest(
         @NotBlank(message = "用户名不能为空")
@@ -12,7 +13,7 @@ public record BizLoginRequest(
         @NotBlank(message = "验证码标识不能为空")
         String captchaId,
 
-        @NotBlank(message = "验证码不能为空")
-        String captchaCode
+        @NotNull(message = "滑块位置不能为空")
+        Integer captchaX
 ) {
 }

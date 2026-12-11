@@ -215,7 +215,7 @@ CREATE TABLE IF NOT EXISTS `cs_ticket`
     `title`             VARCHAR(200) NOT NULL COMMENT '标题',
     `content`           TEXT         NOT NULL COMMENT '问题描述',
     `ticket_type`       VARCHAR(16)  NOT NULL COMMENT 'CHAT/TECH',
-    `status`            VARCHAR(20)  NOT NULL DEFAULT 'DRAFT' COMMENT 'DRAFT/PENDING/ASSIGNED/PROCESSING/ARCHIVED',
+    `status`            VARCHAR(20)  NOT NULL DEFAULT 'AI_SERVING' COMMENT 'AI_SERVING/PENDING/ASSIGNED/PROCESSING/ARCHIVED',
     `assigned_agent_id` BIGINT       DEFAULT NULL COMMENT '接单客服用户 ID',
     `assigned_at`       DATETIME     DEFAULT NULL,
     `agent_read_at`     DATETIME     DEFAULT NULL COMMENT '客服最近阅读时间',
@@ -238,7 +238,7 @@ CREATE TABLE IF NOT EXISTS `cs_ticket_message`
 (
     `id`          BIGINT      NOT NULL COMMENT '主键',
     `ticket_id`   BIGINT      NOT NULL COMMENT '工单 ID',
-    `sender_type` VARCHAR(16) NOT NULL COMMENT 'PORTAL/AGENT/SYSTEM',
+    `sender_type` VARCHAR(16) NOT NULL COMMENT 'PORTAL/AI/AGENT/SYSTEM',
     `sender_id`   BIGINT      DEFAULT NULL,
     `content`     TEXT        NOT NULL,
     `created_at`  DATETIME    NOT NULL DEFAULT CURRENT_TIMESTAMP,
@@ -334,7 +334,6 @@ VALUES (99, 'dashboard', '首页', 'MENU', 0, '/dashboard', 0, 1, 0),
        (114, 'business:statistics:list', '用户统计', 'MENU', 110, '/business/statistics', 4, 1, 0),
        (120, 'ai', 'AI 能力', 'MENU', 0, '/ai', 3, 1, 0),
        (121, 'ai:chat', 'AI 对话', 'MENU', 120, '/ai/chat', 1, 1, 0),
-       (122, 'ai:agent', 'AI Agent', 'MENU', 120, '/ai/agent', 2, 1, 0),
        (123, 'ai:config', 'AI 设置', 'MENU', 120, '/ai/settings', 3, 1, 0),
        (130, 'customer-service', '客服中心', 'MENU', 0, '/customer-service', 4, 1, 0),
        (131, 'cs:chat:list', '客服聊天', 'MENU', 130, '/customer-service/chat', 1, 1, 0),
@@ -376,3 +375,7 @@ INSERT IGNORE INTO `sys_role_permission` (`role_id`, `permission_id`)
 SELECT 1, id
 FROM `sys_permission`
 WHERE `deleted` = 0;
+
+-- 移除历史版本遗留的 AI Agent 菜单；相关能力已合并到 AI 对话。
+DELETE FROM `sys_role_permission` WHERE `permission_id` = 122;
+DELETE FROM `sys_permission` WHERE `id` = 122 AND `code` = 'ai:agent';

@@ -40,7 +40,6 @@
         <hutool.version>5.8.48</hutool.version>
         <redisson.version>3.52.0</redisson.version>
         <minio.version>8.5.17</minio.version>
-        <easy-captcha.version>1.6.2</easy-captcha.version>
         <poi.version>5.5.1</poi.version>
     </properties>
 
@@ -124,11 +123,6 @@
                 <groupId>io.minio</groupId>
                 <artifactId>minio</artifactId>
                 <version>${minio.version}</version>
-            </dependency>
-            <dependency>
-                <groupId>com.github.whvcse</groupId>
-                <artifactId>easy-captcha</artifactId>
-                <version>${easy-captcha.version}</version>
             </dependency>
             <dependency>
                 <groupId>org.apache.poi</groupId>

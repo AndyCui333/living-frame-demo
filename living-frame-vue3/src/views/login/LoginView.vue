@@ -1,18 +1,15 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, reactive, ref } from 'vue'
+import { onMounted, reactive, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage, type FormInstance, type FormRules } from 'element-plus'
 import {
-  ArrowRight,
   ChatDotRound,
   CircleCheck,
-  Key,
   Lock,
-  Refresh,
   User,
-  UserFilled,
 } from '@element-plus/icons-vue'
-import { getCaptcha } from '@/api/auth'
+import { getCaptcha, verifyCaptcha } from '@/api/auth'
+import SliderCaptcha from '@/components/SliderCaptcha.vue'
 import { useAuthStore } from '@/stores/auth'
 import type { CaptchaResult } from '@/types/api'
 
@@ -23,85 +20,47 @@ const auth = useAuthStore()
 const formRef = ref<FormInstance>()
 const loading = ref(false)
 const captchaLoading = ref(false)
-const captcha = ref<CaptchaResult>({ captchaId: '', image: '' })
-const captchaRemaining = ref(0)
-const captchaDisabled = computed(() => captcha.value.captchaId === 'disabled' && !captcha.value.image)
-
-let countdownTimer: number | undefined
-let captchaExpiresAt = 0
+const captchaVisible = ref(false)
+const captchaDisabled = ref(false)
+const captcha = ref<CaptchaResult>(emptyCaptcha())
 
 const form = reactive({
-  username: 'admin',
-  password: 'Admin@123',
-  captchaCode: '',
+  username: '',
+  password: '',
 })
 
 const rules: FormRules = {
   username: [{ required: true, message: '请输入用户名', trigger: 'blur' }],
   password: [{ required: true, message: '请输入密码', trigger: 'blur' }],
-  captchaCode: [{ required: true, message: '请输入验证码', trigger: 'blur' }],
 }
 
-const demoAccounts = [
-  { label: '超级管理员', username: 'admin', password: 'Admin@123' },
-  { label: '系统管理员', username: 'sysadmin', password: 'Sys@123' },
-  { label: '只读用户', username: 'viewer', password: 'View@123' },
-]
-
-function stopCountdown() {
-  if (countdownTimer !== undefined) {
-    window.clearInterval(countdownTimer)
-    countdownTimer = undefined
+function emptyCaptcha(): CaptchaResult {
+  return {
+    captchaId: '',
+    width: 300,
+    height: 150,
+    background: '',
+    piece: '',
+    pieceY: 0,
+    pieceWidth: 60,
+    pieceHeight: 60,
   }
 }
 
-function startCountdown(seconds: number) {
-  stopCountdown()
-  captchaExpiresAt = Date.now() + Math.max(0, seconds) * 1000
-  captchaRemaining.value = Math.max(0, Math.ceil(seconds))
-  countdownTimer = window.setInterval(() => {
-    const remaining = Math.max(0, Math.ceil((captchaExpiresAt - Date.now()) / 1000))
-    captchaRemaining.value = remaining
-    if (remaining <= 0) {
-      stopCountdown()
-      form.captchaCode = ''
-      void loadCaptcha(true)
-    }
-  }, 500)
-}
-
-async function loadCaptcha(auto = false) {
+async function loadCaptcha() {
   if (captchaLoading.value) {
     return
   }
-  stopCountdown()
   captchaLoading.value = true
-  form.captchaCode = ''
-  if (auto) {
-    captchaRemaining.value = 0
-  }
   try {
-    captcha.value = await getCaptcha()
-    if (captcha.value.captchaId === 'disabled' && !captcha.value.image) {
-      form.captchaCode = 'x'
-      captchaRemaining.value = 0
-    } else {
-      startCountdown(captcha.value.expiresIn ?? 60)
-    }
+    const result = await getCaptcha()
+    captcha.value = result
+    captchaDisabled.value = result.captchaId === 'disabled' && !result.background
   } catch {
-    captcha.value = { captchaId: '', image: '' }
-    captchaRemaining.value = 0
+    captcha.value = emptyCaptcha()
   } finally {
     captchaLoading.value = false
   }
-}
-
-function fillDemo(account: (typeof demoAccounts)[number]) {
-  form.username = account.username
-  form.password = account.password
-  form.captchaCode = ''
-  loadCaptcha()
-  ElMessage.info(`已填入${account.label}账号`)
 }
 
 async function handleLogin() {
@@ -109,29 +68,31 @@ async function handleLogin() {
   if (!valid) {
     return
   }
-  if (!captcha.value.captchaId) {
-    ElMessage.warning('请先获取验证码')
+  if (captchaDisabled.value) {
+    await submitLogin(0)
     return
   }
-  if (!captchaDisabled.value && captchaRemaining.value <= 0) {
-    await loadCaptcha()
-    ElMessage.warning('验证码已失效，已自动刷新，请重新输入')
-    return
-  }
+  captchaVisible.value = true
+  await loadCaptcha()
+}
+
+function handleCaptchaSuccess(payload: { x: number }) {
+  captchaVisible.value = false
+  void submitLogin(payload.x)
+}
+
+async function submitLogin(captchaX: number) {
   loading.value = true
   try {
     await auth.login({
       username: form.username.trim(),
       password: form.password,
       captchaId: captcha.value.captchaId,
-      captchaCode: form.captchaCode.trim(),
+      captchaX,
     })
     ElMessage.success('登录成功')
     const redirect = typeof route.query.redirect === 'string' ? route.query.redirect : auth.firstMenuPath
     router.replace(redirect || '/' )
-  } catch {
-    form.captchaCode = ''
-    await loadCaptcha()
   } finally {
     loading.value = false
   }
@@ -140,8 +101,6 @@ async function handleLogin() {
 onMounted(() => {
   void loadCaptcha()
 })
-
-onUnmounted(stopCountdown)
 </script>
 
 <template>
@@ -236,72 +195,52 @@ onUnmounted(stopCountdown)
             </el-input>
           </el-form-item>
 
-          <el-form-item v-if="!captchaDisabled" label="验证码" prop="captchaCode" label-for="login-captcha">
-            <div class="captcha-row">
-              <el-input
-                id="login-captcha"
-                v-model="form.captchaCode"
-                placeholder="请输入验证码"
-                maxlength="8"
-                autocomplete="off"
-                @keyup.enter="handleLogin"
-              >
-                <template #prefix>
-                  <el-icon><Key /></el-icon>
-                </template>
-              </el-input>
-              <button
-                class="captcha-box"
-                type="button"
-                title="点击验证码刷新"
-                aria-label="点击验证码刷新"
-                :disabled="captchaLoading"
-                @click="loadCaptcha()"
-              >
-                <img v-if="captcha.image" :src="captcha.image" alt="验证码，点击刷新" />
-                <span v-else class="captcha-empty">
-                  <el-icon><Refresh /></el-icon>
-                  获取
-                </span>
-              </button>
-            </div>
-            <div class="captcha-hint">
-              <span class="captcha-countdown" :class="{ 'is-expiring': !captchaLoading && captchaRemaining <= 10 }">
-                <template v-if="captchaLoading">正在刷新验证码…</template>
-                <template v-else-if="!captcha.image">验证码获取失败，请点击刷新</template>
-                <template v-else-if="captchaRemaining > 0">
-                  验证码将在 <strong>{{ captchaRemaining }}</strong> 秒后失效
-                </template>
-                <template v-else>验证码已失效，正在自动刷新…</template>
-              </span>
-            </div>
-          </el-form-item>
-          <el-form-item v-else label="验证码">
-            <el-alert type="info" :closable="false" show-icon title="当前环境已关闭验证码校验" />
-          </el-form-item>
-
-          <el-button class="login-button" type="primary" size="large" :loading="loading" @click="handleLogin">
+          <el-button
+            class="login-button"
+            type="primary"
+            size="large"
+            native-type="submit"
+            :loading="loading"
+          >
             登录
-            <el-icon class="login-arrow"><ArrowRight /></el-icon>
           </el-button>
         </el-form>
 
-        <div class="demo-block">
-          <span class="demo-title">演示账号</span>
-          <div class="demo-list">
-            <button
-              v-for="account in demoAccounts"
-              :key="account.username"
-              type="button"
-              class="demo-item"
-              @click="fillDemo(account)"
-            >
-              <el-icon><UserFilled /></el-icon>
-              <span>{{ account.label }}</span>
-              <code>{{ account.username }}</code>
-            </button>
+        <el-dialog
+          v-model="captchaVisible"
+          title="安全校验"
+          width="340px"
+          align-center
+          class="captcha-dialog"
+          :close-on-click-modal="false"
+        >
+          <template #header>
+            <div class="captcha-head">
+              <span class="captcha-badge">
+                <svg viewBox="0 0 24 24" aria-hidden="true">
+                  <path d="M12 3.5 5.5 6.2v5.2c0 4 2.7 7.5 6.5 9.1 3.8-1.6 6.5-5.1 6.5-9.1V6.2L12 3.5Z" />
+                  <path d="M9.4 12.1l1.9 1.9 3.4-3.6" />
+                </svg>
+              </span>
+              <div class="captcha-title">
+                <strong>安全校验</strong>
+                <span>拖动滑块，把拼图块对准缺口</span>
+              </div>
+            </div>
+          </template>
+          <SliderCaptcha
+            v-if="captcha.background"
+            :captcha="captcha"
+            :verify="verifyCaptcha"
+            :disabled="captchaLoading || loading"
+            @success="handleCaptchaSuccess"
+            @refresh="loadCaptcha"
+          />
+          <div v-else class="captcha-placeholder">
+            <span>{{ captchaLoading ? '正在加载验证…' : '验证加载失败' }}</span>
+            <button type="button" :disabled="captchaLoading" @click="loadCaptcha()">重新加载</button>
           </div>
-        </div>
+        </el-dialog>
       </div>
     </section>
   </div>
@@ -482,135 +421,121 @@ onUnmounted(stopCountdown)
   font-size: 13px;
 }
 
-.captcha-row {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) 124px;
+.captcha-placeholder {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
   gap: 10px;
   width: 100%;
-}
-
-.captcha-box {
-  position: relative;
-  display: flex;
-  align-items: center;
-  justify-content: center;
   height: 40px;
-  padding: 0;
-  overflow: hidden;
-  border: 1px solid var(--el-border-color);
-  border-radius: var(--el-border-radius-base);
-  background: #f8f9fc;
-  cursor: pointer;
-}
-
-.captcha-box:hover {
-  border-color: var(--el-color-primary-light-5);
-}
-
-.captcha-box:disabled {
-  cursor: wait;
-  opacity: 0.65;
-}
-
-.captcha-box img {
-  width: 100%;
-  height: 100%;
-  object-fit: cover;
-}
-
-.captcha-empty {
-  display: flex;
-  align-items: center;
-  gap: 5px;
+  padding: 0 12px;
+  border: 1px dashed #e4e7f0;
+  border-radius: 10px;
   color: #8a93a6;
   font-size: 12px;
 }
 
-.captcha-hint {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  width: 100%;
-  margin-top: 6px;
-  color: #8a93a6;
-  font-size: 11px;
-}
-
-.captcha-countdown strong {
-  color: #4f6bfb;
-  font-variant-numeric: tabular-nums;
-}
-
-.captcha-countdown.is-expiring,
-.captcha-countdown.is-expiring strong {
-  color: #d97706;
+.captcha-placeholder button {
+  padding: 3px 10px;
+  border: 1px solid #e4e7f0;
+  border-radius: 6px;
+  color: #5d6678;
+  background: #ffffff;
+  font-size: 12px;
+  cursor: pointer;
 }
 
 .login-button {
   width: 100%;
   margin-top: 6px;
-  height: 46px;
+  height: 48px;
   border: none;
-  font-size: 14px;
+  border-radius: 12px;
+  font-size: 15px;
   font-weight: 600;
+  letter-spacing: 0.04em;
   background: linear-gradient(135deg, #4f6bfb, #7c5cff);
   box-shadow: 0 12px 24px rgba(79, 107, 251, 0.24);
+  transition: transform 0.18s ease, box-shadow 0.18s ease, filter 0.18s ease;
 }
 
-.login-arrow {
-  margin-left: 6px;
+.login-button:hover {
+  transform: translateY(-1px);
+  filter: brightness(1.04);
+  box-shadow: 0 16px 30px rgba(79, 107, 251, 0.3);
 }
 
-.demo-block {
-  margin-top: 28px;
-  padding-top: 20px;
-  border-top: 1px dashed #e4e7f0;
+.login-button:active {
+  transform: translateY(0);
+  box-shadow: 0 10px 20px rgba(79, 107, 251, 0.22);
 }
 
-.demo-title {
-  display: block;
-  margin-bottom: 10px;
-  color: #9aa3b5;
-  font-size: 11px;
-  font-weight: 600;
-  letter-spacing: 0.6px;
-}
-
-.demo-list {
-  display: grid;
-  gap: 6px;
-}
-
-.demo-item {
+.captcha-head {
   display: flex;
   align-items: center;
-  gap: 7px;
-  padding: 8px 10px;
-  border: 1px solid transparent;
-  border-radius: 8px;
-  color: #5d6678;
-  background: transparent;
+  gap: 12px;
+  padding-right: 30px;
+}
+
+.captcha-badge {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 36px;
+  height: 36px;
+  border-radius: 10px;
+  color: #ffffff;
+  background: linear-gradient(135deg, #4f6bfb, #7c5cff);
+  box-shadow: 0 6px 14px rgba(79, 107, 251, 0.25);
+}
+
+.captcha-badge svg {
+  width: 19px;
+  height: 19px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.8;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.captcha-title {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.captcha-title strong {
+  color: #111827;
+  font-size: 15px;
+  font-weight: 600;
+}
+
+.captcha-title span {
+  color: #8a93a6;
   font-size: 12px;
-  text-align: left;
-  cursor: pointer;
-  transition: all 0.15s ease;
 }
 
-.demo-item:hover {
-  color: #3d55e8;
-  border-color: #dfe5fe;
-  background: #f0f3ff;
+:global(.captcha-dialog.el-dialog) {
+  max-width: calc(100vw - 32px);
+  padding: 0;
+  overflow: hidden;
+  border-radius: 14px;
 }
 
-.demo-item .el-icon {
-  color: #8ea0ff;
+:global(.captcha-dialog .el-dialog__header) {
+  padding: 18px 20px 14px;
+  margin-right: 0;
+  border-bottom: 1px solid #eef1f7;
 }
 
-.demo-item code {
-  margin-left: auto;
-  color: #9aa3b5;
-  font-family: "SFMono-Regular", Consolas, monospace;
-  font-size: 11px;
+:global(.captcha-dialog .el-dialog__headerbtn) {
+  top: 16px;
+  right: 14px;
+}
+
+:global(.captcha-dialog .el-dialog__body) {
+  padding: 18px 20px 20px;
 }
 
 @media (max-width: 960px) {

@@ -1,6 +1,5 @@
 import JSONbigFactory from 'json-bigint'
 import { getApiBase } from './apiBase'
-import { clearAllDrafts } from './drafts'
 import { clearToken, getToken } from './storage'
 
 const JSONbig = JSONbigFactory({ storeAsString: true })
@@ -26,7 +25,6 @@ async function request(path: string, options: any = {}): Promise<any> {
     body = null
   }
   if (response.status === 401) {
-    clearAllDrafts()
     clearToken()
     throw new Error(body?.message || '登录已过期')
   }
@@ -50,6 +48,12 @@ function query(params: Record<string, unknown> = {}) {
 export const portalApi = {
   captcha() {
     return request('/auth/captcha')
+  },
+  verifyCaptcha(payload) {
+    return request('/auth/captcha/verify', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    })
   },
   login(payload) {
     return request('/biz/auth/login', {
@@ -107,10 +111,13 @@ export const portalApi = {
   tickets() {
     return request('/biz/cs/tickets').then((list) => {
       if (!Array.isArray(list)) return []
-      const active = list.find((ticket) => !['ARCHIVED', 'DRAFT'].includes(ticket.status))
+      const active = list.find((ticket) => ticket.status !== 'ARCHIVED')
       const archived = list.filter((ticket) => ticket.status === 'ARCHIVED')
       return active ? [active, ...archived] : archived
     })
+  },
+  conversations() {
+    return request('/biz/cs/tickets/conversations').then((list) => (Array.isArray(list) ? list : []))
   },
   ticketDetail(id) {
     return request(`/biz/cs/tickets/${id}`)
@@ -127,6 +134,12 @@ export const portalApi = {
       body: JSON.stringify(payload),
     })
   },
+  aiChat(payload) {
+    return request('/biz/cs/tickets/ai-chat', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    })
+  },
   sendMessage(id, content) {
     return request(`/biz/cs/tickets/${id}/messages`, {
       method: 'POST',
@@ -139,29 +152,8 @@ export const portalApi = {
       body: JSON.stringify(payload),
     })
   },
-  confirmComplete(id) {
-    return request(`/biz/cs/tickets/${id}/confirm-complete`, { method: 'POST' })
-  },
-  rejectComplete(id) {
-    return request(`/biz/cs/tickets/${id}/reject-complete`, { method: 'POST' })
-  },
-  deleteDraft(id) {
-    return request(`/biz/cs/tickets/${id}`, { method: 'DELETE' })
-  },
-  submitDraft(id) {
-    return request(`/biz/cs/tickets/${id}/submit`, { method: 'POST' })
-  },
-  draft(payload) {
-    return request('/biz/cs/tickets/drafts', {
-      method: 'POST',
-      body: JSON.stringify(payload),
-    })
-  },
-  updateDraft(id, payload) {
-    return request(`/biz/cs/tickets/${id}`, {
-      method: 'PUT',
-      body: JSON.stringify(payload),
-    })
+  closeTicket(id) {
+    return request(`/biz/cs/tickets/${id}/close`, { method: 'POST' })
   },
   query,
 }

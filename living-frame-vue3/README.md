@@ -17,7 +17,6 @@ Living Frame 后台管理前端，技术栈：Vue 3 + TypeScript + Element Plus 
 - 用户头像：上传到 MinIO，数据库保存半路径，前端通过 `VITE_AVATAR_BASE_URL` 拼接显示
 - 业务用户管理：独立于后台账号的 CRUD 与状态管理
 - AI 对话：MySQL/Redis 持久化多轮会话，Qdrant 长期记忆召回；支持历史会话列表、加载、删除、快捷问题、复制回复
-- AI Agent：任务执行、工具调用结果展示、可用工具说明
 - AI 设置：每个账号可维护多个模型和厂商地址；新用户默认生成 DeepSeek、通义千问、OpenAI 三条配置；API Key 加密存储，前端只显示配置状态
 - 按钮级权限：`v-permission` 指令
 - 403 / 404 页面、响应式布局

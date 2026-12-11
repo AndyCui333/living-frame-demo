@@ -112,12 +112,6 @@ const router = createRouter({
           meta: { title: 'AI 对话', permission: 'ai:chat' },
         },
         {
-          path: 'ai/agent',
-          name: 'AiAgent',
-          component: () => import('@/views/ai/AiAgentView.vue'),
-          meta: { title: 'AI Agent', permission: 'ai:agent' },
-        },
-        {
           path: 'ai/settings',
           name: 'AiSettings',
           component: () => import('@/views/ai/AiSettingsView.vue'),

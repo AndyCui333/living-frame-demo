@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { nextTick, onMounted, reactive, ref } from 'vue'
+import { computed, nextTick, onMounted, reactive, ref } from 'vue'
 import { ElMessage, ElMessageBox, type FormInstance, type FormRules } from 'element-plus'
 import { Delete, Edit, Key, Plus, Refresh, Search } from '@element-plus/icons-vue'
 import {
@@ -65,6 +65,51 @@ const permissionSubmitting = ref(false)
 const permissionTree = ref<PermissionRecord[]>([])
 const permissionRole = ref<RoleRecord | null>(null)
 const treeRef = ref<InstanceType<typeof ElTree>>()
+
+const parentOf = computed(() => {
+  const map = new Map<string, PermissionRecord>()
+  const walk = (nodes: PermissionRecord[], parent?: PermissionRecord) => {
+    for (const node of nodes) {
+      if (parent) {
+        map.set(node.id, parent)
+      }
+      walk(node.children, node)
+    }
+  }
+  walk(permissionTree.value)
+  return map
+})
+
+function collectDescendantIds(node: PermissionRecord, out: string[] = []): string[] {
+  for (const child of node.children) {
+    out.push(child.id)
+    collectDescendantIds(child, out)
+  }
+  return out
+}
+
+// check-strictly 下节点互不联动，这里手动补级联：勾选带出整棵子树并补齐上级菜单，取消则清空子树并回收已无勾选的上级。
+function handleCheck(data: PermissionRecord, { checkedKeys }: { checkedKeys: Array<string | number> }) {
+  const next = new Set(checkedKeys.map(String))
+  const checked = next.has(data.id)
+  for (const childId of collectDescendantIds(data)) {
+    if (checked) {
+      next.add(childId)
+    } else {
+      next.delete(childId)
+    }
+  }
+  let parent = parentOf.value.get(data.id)
+  while (parent) {
+    if (checked) {
+      next.add(parent.id)
+    } else if (!collectDescendantIds(parent).some((childId) => next.has(childId))) {
+      next.delete(parent.id)
+    }
+    parent = parentOf.value.get(parent.id)
+  }
+  treeRef.value?.setCheckedKeys([...next], false)
+}
 
 async function loadRoles() {
   loading.value = true
@@ -210,9 +255,7 @@ async function savePermissions() {
   }
   permissionSubmitting.value = true
   try {
-    const checked = treeRef.value.getCheckedKeys(false) as string[]
-    const halfChecked = treeRef.value.getHalfCheckedKeys() as string[]
-    const permissionIds = Array.from(new Set([...checked, ...halfChecked]))
+    const permissionIds = treeRef.value.getCheckedKeys(false) as string[]
     await assignRolePermissions(permissionRole.value.id, permissionIds)
     ElMessage.success('权限分配成功，相关用户需要重新登录')
     permissionVisible.value = false
@@ -403,7 +446,8 @@ onMounted(() => {
           show-checkbox
           default-expand-all
           :props="{ label: 'name', children: 'children' }"
-          :check-strictly="false"
+          :check-strictly="true"
+          @check="handleCheck"
         >
           <template #default="{ data }">
             <div class="permission-node">

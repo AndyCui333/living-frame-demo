@@ -2,6 +2,7 @@ package com.livingframe.system.controller;
 
 import com.livingframe.common.annotation.OperationLog;
 import com.livingframe.common.api.R;
+import com.livingframe.system.dto.CaptchaVerifyRequest;
 import com.livingframe.system.dto.ChangePasswordRequest;
 import com.livingframe.system.dto.LoginRequest;
 import com.livingframe.system.service.AuthService;
@@ -33,6 +34,11 @@ public class AuthController {
     @GetMapping("/captcha")
     public R<CaptchaResponse> captcha() {
         return R.ok(captchaService.generate());
+    }
+
+    @PostMapping("/captcha/verify")
+    public R<Boolean> verifyCaptcha(@Valid @RequestBody CaptchaVerifyRequest request) {
+        return R.ok(captchaService.verify(request.captchaId(), request.x()));
     }
 
     @PostMapping("/login")

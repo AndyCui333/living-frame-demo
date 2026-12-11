@@ -10,11 +10,7 @@ const displayName = computed(() => session.user?.nickname || session.user?.usern
 const avatar = computed(() => resolveAvatar(session.user?.avatar))
 
 function contact() {
-  openChat('CHAT')
-}
-
-function history() {
-  openChat('CHAT', true)
+  openChat()
 }
 
 function editProfile() {
@@ -59,16 +55,6 @@ async function signOut() {
         <span class="menu-copy">
           <strong>联系客服</strong>
           <span>在线咨询，创建新工单</span>
-        </span>
-        <svg class="chevron" viewBox="0 0 24 24"><path d="m9 5 7 7-7 7" /></svg>
-      </button>
-      <button type="button" class="menu-item" @click="history">
-        <span class="menu-icon blue">
-          <svg viewBox="0 0 24 24"><path d="M6 4h12v16H6z" /><path d="M9 8h6M9 12h6M9 16h4" /></svg>
-        </span>
-        <span class="menu-copy">
-          <strong>我的工单</strong>
-          <span>查看所有客服沟通记录</span>
         </span>
         <svg class="chevron" viewBox="0 0 24 24"><path d="m9 5 7 7-7 7" /></svg>
       </button>

@@ -1,6 +1,5 @@
 import { http } from './request'
 import type {
-  AgentResult,
   AiConversation,
   AiConversationDetail,
   AiConversationMessage,
@@ -55,7 +54,7 @@ export function setDefaultAiConfig(id: string): Promise<void> {
 }
 
 export function chat(payload: { message: string; conversationId?: string }): Promise<ChatResult> {
-  return http.post<ChatResult>('/ai/chat', payload)
+  return http.post<ChatResult>('/ai/chat', payload, { timeout: 300_000 })
 }
 
 export function getConversations(): Promise<AiConversation[]> {
@@ -74,8 +73,4 @@ export function getConversationDetail(id: string): Promise<AiConversationDetail>
 
 export function deleteConversation(id: string): Promise<void> {
   return http.delete<void>(`/ai/conversations/${id}`)
-}
-
-export function runAgent(payload: { task: string }): Promise<AgentResult> {
-  return http.post<AgentResult>('/ai/agent', payload)
 }

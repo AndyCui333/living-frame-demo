@@ -1,6 +1,7 @@
 package com.livingframe.business.dto;
 
 import java.time.LocalDateTime;
+import java.util.List;
 
 public record CsTicketView(
         Long id,
@@ -12,6 +13,7 @@ public record CsTicketView(
         String portalUserName,
         Long assignedAgentId,
         String assignedAgentName,
+        List<String> agentNames,
         boolean unread,
         Integer rating,
         String feedback,
@@ -19,6 +21,7 @@ public record CsTicketView(
         LocalDateTime lastMessageAt,
         LocalDateTime closedAt,
         LocalDateTime createdAt,
-        LocalDateTime updatedAt
+        LocalDateTime updatedAt,
+        Integer queueAhead
 ) {
 }

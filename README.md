@@ -19,7 +19,6 @@
 | Redisson | 3.52.0 |
 | MinIO | 8.5.17 |
 | Hutool | 5.8.48 |
-| easy-captcha | 1.6.2 |
 | Lombok | 1.18.48 |
 | Maven | 3.9.16 |
 
@@ -65,12 +64,12 @@ npm run build
 
 - 底部导航只有「首页」「我的」
 - 每个页面右下角固定可拖拽圆形客服入口
-- 点击客服入口打开聊天弹层，发送消息自动创建工单
-- 右上角查看历史工单
-- 未结束工单优先复用，工单结束前不会创建新工单
-- 工单结束后再次咨询才开启新工单
-- 门户用户只展示一个进行中工单，历史中展示多个已完结工单
-- 客服端可以同时查看并处理多个门户用户工单
+- 点击客服入口打开聊天弹层，发送消息自动创建会话
+- 同一个对话框里向上滑动即可回看全部历史对话
+- 未结束会话优先复用，会话结束前不会创建新会话
+- 会话结束后再次咨询才开启新会话
+- 会话结束（主动结束或 5 分钟未回复自动结束）后弹出的评价面板对本次对话的所有客服打分
+- 客服端可以同时查看并处理多个门户用户会话
 
 ```powershell
 cd living-frame-portal
@@ -206,9 +205,11 @@ java -jar living-frame-admin\target\living-frame-admin.jar
 
 ## 4. 认证与权限
 
-- `GET /api/auth/captcha`：获取验证码，返回 `captchaId`、`expiresIn`（有效期秒数）和可直接用于 `<img src>` 的 `data:image/png;base64,...`。
-- 验证码有效期 **60 秒**，登录页展示失效倒计时，到期自动刷新；点击验证码或“立即刷新”可手动刷新。
-- `POST /api/auth/login`：`username/password/captchaId/captchaCode`，成功返回 sa-token。
+- `GET /api/auth/captcha`：获取拼图滑块验证码，返回 `captchaId`、`width`、`height`、`expiresIn`（有效期秒数）、`background`（整张背景图，含两个缺口）、`piece`（拼图块），以及拼图块的 `pieceY`、`pieceWidth`、`pieceHeight`；两个图片字段都是可直接用于 `<img src>` 的 `data:image/png;base64,...`。
+- 一张背景图上挖 **两个缺口，只有一个能与拼图块对齐**，另一个形状不同（拼图块永远嵌不进去，拖到那里一定校验不通过）。
+- `POST /api/auth/captcha/verify`：`captchaId/x`（x 为拼图块左边界在 300px 坐标系中的位置），返回是否通过；该接口不消费验证码，但累计失败次数，**超过 5 次**本次验证码作废，需重新获取。
+- 验证码有效期 **60 秒**，一次性使用（登录校验通过或失败后即失效）；点击“换一批”可手动刷新。
+- `POST /api/auth/login`：`username/password/captchaId/captchaX`，成功返回 sa-token。
 - 后续请求头：`Authorization: Bearer <token>`。
 - `GET /api/auth/me`：当前用户、角色、权限。
 - `GET /api/auth/menus`：当前用户菜单树。
@@ -220,7 +221,7 @@ java -jar living-frame-admin\target\living-frame-admin.jar
   - `SMOKE_TEST`：保留的唯一冒烟测试角色；对应账号 `smoke_test`，无业务权限。
   - 其他角色按自身绑定权限执行，不能通过用户角色分配接口提权到 `SUPER_ADMIN`。
   - 角色/权限写接口额外使用 `@ss.hasRole('SUPER_ADMIN')`，即使误把编辑按钮权限授予其他角色，后端仍会拒绝。
-- token 默认 7 天，活跃超时 30 分钟；用户禁用、重置密码、角色/权限变更会踢出相关用户。
+- token 默认 7 天，活跃超时 3 小时（`sa-token.active-timeout: 10800`）；用户禁用、重置密码、角色/权限变更会踢出相关用户。
 - 验证码默认开启；仅本地调试可加 `--app.security.captcha-enabled=false` 关闭（生产禁止）。
 
 ### 4.1 登录风控与日志
@@ -272,7 +273,7 @@ java -jar living-frame-admin\target\living-frame-admin.jar
 | 黑名单 | `/api/system/blacklist/*` |
 | 业务登录 | `/api/biz/auth/*` |
 | 业务用户管理 | `/api/business/users/*`、`/api/business/users/activity`、`/api/business/users/{id}/blacklist` |
-| AI | `/api/ai/status`、`/api/ai/configs`、`/api/ai/conversations`、`/api/ai/chat`、`/api/ai/agent` |
+| AI | `/api/ai/status`、`/api/ai/configs`、`/api/ai/conversations`、`/api/ai/chat` |
 | 文件管理 | `/api/system/files/*` |
 
 分页参数：`pageNum`、`pageSize`（上限 100），返回 `records/total/pageNum/pageSize`。
@@ -330,7 +331,7 @@ app:
 - `/ai/settings`：模型列表、添加/编辑/删除、设置默认模型。
 - 支持默认三家厂商和自定义 OpenAI 兼容厂商。
 - 每个模型单独配置 Key；前端只显示“已加密配置/未配置”。
-- AI 对话和 Agent 使用当前默认模型。
+- AI 对话使用当前默认模型。
 
 ### 6.5 接口
 
@@ -341,9 +342,8 @@ app:
 - `DELETE /api/ai/configs/{id}`
 - `PUT /api/ai/configs/{id}/default`
 - `POST /api/ai/chat`
-- `POST /api/ai/agent`
 
-对话和 Agent 请求不再携带 API Key，后端根据当前用户默认配置解密后调用模型。
+对话请求不再携带 API Key，后端根据当前用户默认配置解密后调用模型。
 
 ### 6.6 安全说明
 
@@ -458,7 +458,7 @@ DELETE /api/ai/conversations/{id}
 
 ## 9. 客服工单
 
-客服功能面向门户用户与后台客服坐席，支持草稿、派遣、聊天、转接、归档和评价。
+客服功能面向门户用户与后台客服坐席，支持 AI 接待、转人工排队、聊天、转接、结束和评价。
 
 ### 9.1 角色与菜单
 
@@ -475,24 +475,26 @@ DELETE /api/ai/conversations/{id}
 
 其他角色（包括系统管理员）默认没有客服菜单；超级管理员代码级放行。
 
-### 9.2 工单流程
+### 9.2 会话流程
 
-- 门户用户创建草稿，草稿上限 5 条
-- 提交草稿后按客服类型随机分配空闲坐席
-- 门户新会话默认只进入在线聊天客服，技术客服不直接接新用户聊天
-- 聊天客服可以把工单转接给在线技术客服，工单自动升级为技术工单
-- 没有在线客服时分配给随机聊天客服，并提示客服工作时间
-- 客服上线时弹窗提醒未读会话，可直接跳转最早未读聊天
-- 单个客服默认最多同时处理 5 个会话，超出后用户排队等待
-- 接单客服只能提交完结申请，不能直接归档
-- 门户用户确认后工单才结束；用户拒绝则继续处理
-- 归档后门户用户进行 1-5 分评价
-- 客服排名按已归档处理数量排序，数量相同按平均评分排序
+- 门户用户新会话默认由智能客服接待，模型配置见 `app.cs.ai`
+- 用户连续 `app.cs.ai.escalate-threshold` 条消息包含转人工关键词（默认「人工」「真人」）后转人工
+- 转人工后只派给在线且未满员的坐席；没有空位时进入排队，提示前面还有几人
+- 排队会话由定时任务按创建时间自动派给刚空出名额的在线坐席
+- 单个客服最多同时处理 3 个会话（`CsAgentService.MAX_CONCURRENT`）
+- 所有会话对全体客服可见，但只有接单客服会收到未读提醒，并且只有接单客服可以回复和转接
+- 门户用户在同一个对话框里向上滑动即可回看自己的全部对话
+- 对话结束只有两种判定：门户用户主动结束，以及对方已回复后用户超过 `app.cs.idle-close-minutes`（默认 5 分钟）未回复时自动结束；客服不能结束对话
+- 对话结束即生成一张工单，客服的「工单流程」只展示已结束的对话，「客服聊天」只展示进行中的会话
+- 两种结束方式都会在门户端弹出评价面板：一次评价覆盖本次对话的所有客服，1-5 分星标加评论备注
+- 用户没有评价的对话按 3 分计入客服评分
+- AI 对话记录始终保存在会话消息里，是否转人工都会保留
+- 客服排名按已结束工单数量排序，数量相同按平均评分排序
 
 状态流转：
 
 ```text
-DRAFT -> PENDING -> ASSIGNED -> PROCESSING -> WAIT_CONFIRM -> ARCHIVED
+AI_SERVING -> PENDING -> ASSIGNED -> PROCESSING -> ARCHIVED
 ```
 
 ### 9.3 接口
@@ -501,27 +503,25 @@ DRAFT -> PENDING -> ASSIGNED -> PROCESSING -> WAIT_CONFIRM -> ARCHIVED
 
 ```text
 GET    /api/biz/cs/tickets
-POST   /api/biz/cs/tickets/drafts
-PUT    /api/biz/cs/tickets/{id}
-DELETE /api/biz/cs/tickets/{id}
-POST   /api/biz/cs/tickets/{id}/submit
+GET    /api/biz/cs/tickets/conversations
+POST   /api/biz/cs/tickets/ai-chat
+POST   /api/biz/cs/tickets/chat
 GET    /api/biz/cs/tickets/{id}
+POST   /api/biz/cs/tickets/{id}/read
 POST   /api/biz/cs/tickets/{id}/messages
+POST   /api/biz/cs/tickets/{id}/close
 POST   /api/biz/cs/tickets/{id}/feedback
-POST   /api/biz/cs/tickets/{id}/confirm-complete
-POST   /api/biz/cs/tickets/{id}/reject-complete
 ```
 
 客服坐席：
 
 ```text
-GET    /api/cs/tickets
+GET    /api/cs/tickets?scope=OPEN|CLOSED
 GET    /api/cs/tickets/{id}
 POST   /api/cs/tickets/{id}/reply
 POST   /api/cs/tickets/{id}/read
 POST   /api/cs/tickets/{id}/dispatch
 POST   /api/cs/tickets/{id}/transfer
-POST   /api/cs/tickets/{id}/archive
 GET    /api/cs/agents
 POST   /api/cs/agents/heartbeat
 POST   /api/cs/agents/offline
@@ -538,7 +538,7 @@ GET    /api/cs/agents/ranking
 - `sys_user_ai_config`
 - `sys_login_log`、`sys_operation_log`、`sys_blacklist`
 
-初始化数据包含 5 个角色、35 个菜单/按钮权限及角色授权；账号由 `AccountInitializer` 创建。
+初始化数据包含 5 个角色、46 个菜单/按钮权限及角色授权；账号由 `AccountInitializer` 创建。
 
 注意：雪花 ID 为 `BIGINT`，前端/第三方调用方应按字符串处理，避免 JS 精度丢失。
 
@@ -560,7 +560,7 @@ powershell -ExecutionPolicy Bypass -File scripts\smoke-test.ps1
 
 - **401**：检查 `Authorization` 是否为 `Bearer <token>`，token 是否被踢出/过期。
 - **403**：当前角色未绑定对应权限；用 admin 在 `/api/system/roles/{id}/permissions` 分配。
-- **验证码 500**：项目使用 `SpecCaptcha`，不依赖 JDK 的 Nashorn 脚本引擎；若自行改回算术验证码，需要额外引入脚本引擎。
+- **验证码校验失败**：滑块验证码一张背景图上有两个缺口，只有一个形状与拼图块匹配；拖到不匹配的缺口会提示“没对准缺口，再试一次”，失败 5 次后需点击“换一批”重新获取，验证码 60 秒过期也需要重新获取。
 - **MySQL 连接失败**：确认 `192.168.28.212:3306` 可达、root 密码正确；MySQL 9.x 使用 `caching_sha2_password`，URL 已带 `allowPublicKeyRetrieval=true`。
 - **Redis 连接失败**：确认密码 `Cjx991121!` 和 6854 端口；Redisson 与 Spring Data Redis 使用同一实例。
 - **8080 被占用**：启动参数加 `--server.port=8081`。

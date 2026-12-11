@@ -3,12 +3,13 @@ package com.livingframe.business.service;
 import cn.hutool.core.util.IdUtil;
 import cn.hutool.core.util.StrUtil;
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
+import com.livingframe.business.config.CsAiProperties;
+import com.livingframe.business.config.CsProperties;
 import com.livingframe.business.dto.CsAgentView;
 import com.livingframe.business.dto.CsMessageView;
 import com.livingframe.business.dto.CsOnlineInbox;
 import com.livingframe.business.dto.CsRankingView;
 import com.livingframe.business.dto.CsTicketDetail;
-import com.livingframe.business.dto.CsTicketSaveRequest;
 import com.livingframe.business.dto.CsTicketView;
 import com.livingframe.business.entity.BizUser;
 import com.livingframe.business.entity.CsAgentProfile;
@@ -28,26 +29,37 @@ import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.Comparator;
+import java.util.HashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
 
 @Slf4j
 @Service
 @RequiredArgsConstructor
 public class CsTicketService {
 
-    public static final String STATUS_DRAFT = "DRAFT";
     public static final String STATUS_PENDING = "PENDING";
     public static final String STATUS_ASSIGNED = "ASSIGNED";
     public static final String STATUS_PROCESSING = "PROCESSING";
     public static final String STATUS_WAIT_CONFIRM = "WAIT_CONFIRM";
     public static final String STATUS_ARCHIVED = "ARCHIVED";
-    public static final int MAX_DRAFTS = 5;
+    public static final String STATUS_AI = "AI_SERVING";
 
-    private static final String WORKING_HOURS_TIP =
-            "当前可能不在客服工作时间，已为你登记工单，客服上线后会尽快回复你。";
-    private static final String BUSY_TIP =
-            "当前在线客服繁忙，已为你排队，请耐心等待。";
+    private static final String SENDER_PORTAL = "PORTAL";
+    private static final String SENDER_AI = "AI";
+    private static final String AI_NAME = "智能客服";
+    private static final String AI_FALLBACK_REPLY =
+            "智能客服暂时无法响应，你可以连续回复两次「人工」转接人工客服。";
+    private static final String ESCALATE_TIP = "已收到你的诉求，正在为你转接人工客服。";
+
+    private static final String PORTAL_CLOSE_TIP = "你已结束本次对话。";
+    private static final String SENDER_AGENT = "AGENT";
+    /** 用户没有评价时，本次对话按 3 分计入客服评分。 */
+    private static final int DEFAULT_RATING = 3;
 
     private final CsTicketMapper ticketMapper;
     private final CsTicketMessageMapper messageMapper;
@@ -55,63 +67,9 @@ public class CsTicketService {
     private final CsAgentService agentService;
     private final BizNotificationService notificationService;
     private final ChatPresenceService chatPresenceService;
-
-    @Transactional(rollbackFor = Exception.class)
-    public Long createDraft(Long portalUserId, CsTicketSaveRequest request) {
-        long drafts = ticketMapper.selectCount(Wrappers.<CsTicket>lambdaQuery()
-                .eq(CsTicket::getPortalUserId, portalUserId)
-                .eq(CsTicket::getStatus, STATUS_DRAFT));
-        if (drafts >= MAX_DRAFTS) {
-            throw new BusinessException("草稿箱最多保存 " + MAX_DRAFTS + " 条，请先提交或删除草稿");
-        }
-        CsTicket ticket = new CsTicket()
-                .setTicketNo(nextTicketNo())
-                .setPortalUserId(portalUserId)
-                .setTitle(request.title().trim())
-                .setContent(request.content().trim())
-                .setTicketType(request.ticketType())
-                .setStatus(STATUS_DRAFT)
-                .setLastMessageAt(LocalDateTime.now());
-        ticketMapper.insert(ticket);
-        return ticket.getId();
-    }
-
-    @Transactional(rollbackFor = Exception.class)
-    public void updateDraft(Long portalUserId, Long ticketId, CsTicketSaveRequest request) {
-        CsTicket ticket = requirePortalTicket(portalUserId, ticketId);
-        if (!STATUS_DRAFT.equals(ticket.getStatus())) {
-            throw new BusinessException("只有草稿可以修改");
-        }
-        ticket.setTitle(request.title().trim())
-                .setContent(request.content().trim())
-                .setTicketType(request.ticketType());
-        ticketMapper.updateById(ticket);
-    }
-
-    @Transactional(rollbackFor = Exception.class)
-    public void deleteDraft(Long portalUserId, Long ticketId) {
-        CsTicket ticket = requirePortalTicket(portalUserId, ticketId);
-        if (!STATUS_DRAFT.equals(ticket.getStatus())) {
-            throw new BusinessException("只有草稿可以删除");
-        }
-        ticketMapper.deleteById(ticketId);
-    }
-
-    @Transactional(rollbackFor = Exception.class)
-    public CsTicketDetail submit(Long portalUserId, Long ticketId) {
-        CsTicket ticket = requirePortalTicket(portalUserId, ticketId);
-        if (!STATUS_DRAFT.equals(ticket.getStatus())) {
-            throw new BusinessException("该工单已提交");
-        }
-        if (StrUtil.isBlank(ticket.getTitle()) || StrUtil.isBlank(ticket.getContent())) {
-            throw new BusinessException("工单标题和描述不能为空");
-        }
-        ticket.setStatus(STATUS_PENDING).setLastMessageAt(LocalDateTime.now());
-        ticketMapper.updateById(ticket);
-        insertMessage(ticketId, "PORTAL", portalUserId, ticket.getContent());
-        assignRandom(ticket);
-        return detail(ticket);
-    }
+    private final CsAiProperties aiProperties;
+    private final CsAiChatClient aiChatClient;
+    private final CsProperties csProperties;
 
     /**
      * 门户聊天入口：2 分钟内且有进行中的工单时继续，否则自动创建新的聊天工单。
@@ -119,25 +77,9 @@ public class CsTicketService {
      */
     @Transactional(rollbackFor = Exception.class)
     public CsTicketDetail chat(Long portalUserId, Long ticketId, String content, String ticketType) {
-        CsTicket existing;
-        if (ticketId != null) {
-            existing = ticketMapper.selectById(ticketId);
-            if (existing != null && !existing.getPortalUserId().equals(portalUserId)) {
-                throw new BusinessException("工单不存在或无权访问");
-            }
-        } else {
-            // 未结束的工单优先复用，避免同一个用户产生多个并行工单
-            existing = ticketMapper.selectOne(Wrappers.<CsTicket>lambdaQuery()
-                    .eq(CsTicket::getPortalUserId, portalUserId)
-                    .notIn(CsTicket::getStatus, List.of(STATUS_ARCHIVED, STATUS_DRAFT))
-                    .orderByDesc(CsTicket::getUpdatedAt)
-                    .orderByDesc(CsTicket::getId)
-                    .last("LIMIT 1"));
-        }
-        if (existing != null
-                && !STATUS_ARCHIVED.equals(existing.getStatus())
-                && !STATUS_DRAFT.equals(existing.getStatus())) {
-            insertMessage(existing.getId(), "PORTAL", portalUserId, content.trim());
+        CsTicket existing = resolveActiveTicket(portalUserId, ticketId);
+        if (existing != null) {
+            insertMessage(existing.getId(), SENDER_PORTAL, portalUserId, content.trim());
             existing.setLastMessageAt(LocalDateTime.now());
             ticketMapper.updateById(existing);
             return detail(existing);
@@ -151,9 +93,117 @@ public class CsTicketService {
                 .setStatus(STATUS_PENDING)
                 .setLastMessageAt(LocalDateTime.now());
         ticketMapper.insert(ticket);
-        insertMessage(ticket.getId(), "PORTAL", portalUserId, content.trim());
+        insertMessage(ticket.getId(), SENDER_PORTAL, portalUserId, content.trim());
         assignRandom(ticket);
         return detail(ticket);
+    }
+
+    /**
+     * 门户 AI 接待入口：默认由本地模型答复，只有连续多次要求人工时才随机派单。
+     * 调用模型期间不持有数据库事务，避免慢模型拖垮连接池。
+     */
+    public CsTicketDetail aiChat(Long portalUserId, Long ticketId, String content) {
+        CsTicket ticket = resolveActiveTicket(portalUserId, ticketId);
+        if (ticket == null) {
+            ticket = new CsTicket()
+                    .setTicketNo(nextTicketNo())
+                    .setPortalUserId(portalUserId)
+                    .setTitle(titleFrom(content))
+                    .setContent(content.trim())
+                    .setTicketType("CHAT")
+                    .setStatus(STATUS_AI)
+                    .setLastMessageAt(LocalDateTime.now());
+            ticketMapper.insert(ticket);
+        }
+        insertMessage(ticket.getId(), SENDER_PORTAL, portalUserId, content.trim());
+        ticket.setLastMessageAt(LocalDateTime.now());
+        ticketMapper.updateById(ticket);
+        return handleAiTurn(ticket);
+    }
+
+    private CsTicketDetail handleAiTurn(CsTicket ticket) {
+        if (!STATUS_AI.equals(ticket.getStatus())) {
+            return detail(ticket);
+        }
+        if (shouldEscalate(ticket.getId())) {
+            ticket.setStatus(STATUS_PENDING).setLastMessageAt(LocalDateTime.now());
+            ticketMapper.updateById(ticket);
+            insertMessage(ticket.getId(), "SYSTEM", null, ESCALATE_TIP);
+            assignRandom(ticket);
+            return detail(ticket);
+        }
+
+        String reply;
+        try {
+            reply = aiChatClient.reply(recentAiContext(ticket.getId()));
+        } catch (Exception ex) {
+            log.warn("门户智能客服调用失败: ticketId={}", ticket.getId(), ex);
+            reply = AI_FALLBACK_REPLY;
+        }
+        insertMessage(ticket.getId(), SENDER_AI, null, reply);
+        ticket.setLastMessageAt(LocalDateTime.now());
+        ticketMapper.updateById(ticket);
+        return detail(ticket);
+    }
+
+    /**
+     * 定位可继续对话的会话；指定会话已结束时返回 null，由调用方新建。
+     */
+    private CsTicket resolveActiveTicket(Long portalUserId, Long ticketId) {
+        CsTicket existing;
+        if (ticketId != null) {
+            existing = ticketMapper.selectById(ticketId);
+            if (existing != null && !existing.getPortalUserId().equals(portalUserId)) {
+                throw new BusinessException("工单不存在或无权访问");
+            }
+        } else {
+            // 未结束的会话优先复用，避免同一个用户产生多个并行会话
+            existing = ticketMapper.selectOne(Wrappers.<CsTicket>lambdaQuery()
+                    .eq(CsTicket::getPortalUserId, portalUserId)
+                    .ne(CsTicket::getStatus, STATUS_ARCHIVED)
+                    .orderByDesc(CsTicket::getUpdatedAt)
+                    .orderByDesc(CsTicket::getId)
+                    .last("LIMIT 1"));
+        }
+        if (existing == null || STATUS_ARCHIVED.equals(existing.getStatus())) {
+            return null;
+        }
+        return existing;
+    }
+
+    private boolean shouldEscalate(Long ticketId) {
+        int threshold = Math.max(1, aiProperties.getEscalateThreshold());
+        List<CsTicketMessage> recent = messageMapper.selectList(Wrappers.<CsTicketMessage>lambdaQuery()
+                .eq(CsTicketMessage::getTicketId, ticketId)
+                .eq(CsTicketMessage::getSenderType, SENDER_PORTAL)
+                .orderByDesc(CsTicketMessage::getId)
+                .last("LIMIT " + threshold));
+        if (recent.size() < threshold) {
+            return false;
+        }
+        return recent.stream().allMatch(message -> containsHumanKeyword(message.getContent()));
+    }
+
+    private boolean containsHumanKeyword(String content) {
+        if (StrUtil.isBlank(content)) {
+            return false;
+        }
+        String text = content.toLowerCase();
+        return aiProperties.getHumanKeywords().stream()
+                .filter(StrUtil::isNotBlank)
+                .map(keyword -> keyword.trim().toLowerCase())
+                .anyMatch(text::contains);
+    }
+
+    private List<CsTicketMessage> recentAiContext(Long ticketId) {
+        List<CsTicketMessage> messages = messageMapper.selectList(Wrappers.<CsTicketMessage>lambdaQuery()
+                .eq(CsTicketMessage::getTicketId, ticketId)
+                .in(CsTicketMessage::getSenderType, List.of(SENDER_PORTAL, SENDER_AI))
+                .orderByDesc(CsTicketMessage::getId)
+                .last("LIMIT " + Math.max(1, aiProperties.getHistoryLimit())));
+        List<CsTicketMessage> ordered = new ArrayList<>(messages);
+        Collections.reverse(ordered);
+        return ordered;
     }
 
     public List<CsTicketView> listPortalTickets(Long portalUserId) {
@@ -164,6 +214,34 @@ public class CsTicketService {
                 .stream().map(this::toView).toList();
     }
 
+    /**
+     * 门户用户的全部对话，按时间正序返回，客户端在同一个对话框里向上滑动即可回看。
+     */
+    public List<CsTicketDetail> listPortalConversations(Long portalUserId) {
+        List<CsTicket> tickets = ticketMapper.selectList(Wrappers.<CsTicket>lambdaQuery()
+                .eq(CsTicket::getPortalUserId, portalUserId)
+                .orderByAsc(CsTicket::getCreatedAt)
+                .orderByAsc(CsTicket::getId));
+        if (tickets.isEmpty()) {
+            return List.of();
+        }
+        Map<Long, List<CsTicketMessage>> messagesByTicket = new HashMap<>();
+        for (CsTicketMessage message : messageMapper.selectList(Wrappers.<CsTicketMessage>lambdaQuery()
+                .in(CsTicketMessage::getTicketId, tickets.stream().map(CsTicket::getId).toList())
+                .orderByAsc(CsTicketMessage::getId))) {
+            messagesByTicket.computeIfAbsent(message.getTicketId(), key -> new ArrayList<>())
+                    .add(message);
+        }
+        return tickets.stream()
+                .map(ticket -> {
+                    List<CsTicketMessage> messages = messagesByTicket.getOrDefault(ticket.getId(), List.of());
+                    return new CsTicketDetail(
+                            toView(ticket, agentNames(ticket.getAssignedAgentId(), messages)),
+                            messages.stream().map(this::toMessageView).toList());
+                })
+                .toList();
+    }
+
     public CsTicketDetail detailForPortal(Long portalUserId, Long ticketId) {
         CsTicket ticket = requirePortalTicket(portalUserId, ticketId);
         return detail(ticket);
@@ -172,7 +250,7 @@ public class CsTicketService {
     @Transactional(rollbackFor = Exception.class)
     public CsMessageView portalMessage(Long portalUserId, Long ticketId, String content) {
         CsTicket ticket = requirePortalTicket(portalUserId, ticketId);
-        if (STATUS_DRAFT.equals(ticket.getStatus()) || STATUS_ARCHIVED.equals(ticket.getStatus())) {
+        if (STATUS_ARCHIVED.equals(ticket.getStatus())) {
             throw new BusinessException("该工单已结束，请发起新工单");
         }
         CsTicketMessage message = insertMessage(ticketId, "PORTAL", portalUserId, content.trim());
@@ -194,33 +272,38 @@ public class CsTicketService {
         ticketMapper.updateById(ticket);
     }
 
-    public List<CsTicketView> listAgentTickets(Long agentUserId, String serviceType) {
-        boolean superAdmin = LoginUserContext.require().isSuperAdmin();
-        CsAgentProfile profile = superAdmin ? null : requireAgent(agentUserId);
-        String type = superAdmin ? serviceType : profile.getServiceType();
+    /**
+     * 所有客服都能看到全部用户的会话记录，但只有接单客服会收到提醒并可以操作。
+     * scope=OPEN 只看进行中的会话，scope=CLOSED 只看已结束产生的工单。
+     */
+    public List<CsTicketView> listAgentTickets(Long agentUserId, String serviceType, String scope) {
+        if (!LoginUserContext.require().isSuperAdmin()) {
+            requireAgent(agentUserId);
+        }
         var wrapper = Wrappers.<CsTicket>lambdaQuery()
-                .ne(CsTicket::getStatus, STATUS_DRAFT)
                 .orderByDesc(CsTicket::getUpdatedAt)
                 .orderByDesc(CsTicket::getId);
-        if (StrUtil.isNotBlank(type)) {
-            wrapper.eq(CsTicket::getTicketType, type);
+        if (StrUtil.isNotBlank(serviceType)) {
+            wrapper.eq(CsTicket::getTicketType, serviceType);
         }
-        if (!superAdmin) {
-            wrapper.and(w -> w.eq(CsTicket::getAssignedAgentId, agentUserId)
-                    .or(n -> n.eq(CsTicket::getStatus, STATUS_PENDING)
-                            .eq(CsTicket::getTicketType, profile.getServiceType())));
+        if ("OPEN".equalsIgnoreCase(scope)) {
+            wrapper.ne(CsTicket::getStatus, STATUS_ARCHIVED);
+        } else if ("CLOSED".equalsIgnoreCase(scope)) {
+            wrapper.eq(CsTicket::getStatus, STATUS_ARCHIVED);
         }
         return ticketMapper.selectList(wrapper).stream().map(this::toView).toList();
     }
 
     public CsTicketDetail detailForAgent(Long agentUserId, Long ticketId) {
-        CsTicket ticket = requireAgentTicket(agentUserId, ticketId);
-        return detail(ticket);
+        return detail(requireExisting(ticketId));
     }
 
     @Transactional(rollbackFor = Exception.class)
     public void markRead(Long agentUserId, Long ticketId) {
-        CsTicket ticket = requireAgentTicket(agentUserId, ticketId);
+        CsTicket ticket = requireExisting(ticketId);
+        if (!agentUserId.equals(ticket.getAssignedAgentId())) {
+            return;
+        }
         ticket.setAgentReadAt(LocalDateTime.now());
         ticketMapper.updateById(ticket);
         chatPresenceService.touchAgent(agentUserId, ticketId);
@@ -243,11 +326,11 @@ public class CsTicketService {
 
     @Transactional(rollbackFor = Exception.class)
     public CsMessageView agentReply(Long agentUserId, Long ticketId, String content) {
-        CsTicket ticket = requireAgentTicket(agentUserId, ticketId);
-        if (STATUS_ARCHIVED.equals(ticket.getStatus()) || STATUS_PENDING.equals(ticket.getStatus())) {
-            throw new BusinessException("请先接单后再回复");
+        CsTicket ticket = requireOperatorTicket(agentUserId, ticketId);
+        if (STATUS_ARCHIVED.equals(ticket.getStatus())) {
+            throw new BusinessException("工单已结束");
         }
-        CsTicketMessage message = insertMessage(ticketId, "AGENT", agentUserId, content.trim());
+        CsTicketMessage message = insertMessage(ticketId, SENDER_AGENT, agentUserId, content.trim());
         ticket.setLastMessageAt(LocalDateTime.now());
         ticket.setAgentReadAt(LocalDateTime.now());
         if (STATUS_ASSIGNED.equals(ticket.getStatus())) {
@@ -284,9 +367,6 @@ public class CsTicketService {
         if (STATUS_ARCHIVED.equals(ticket.getStatus())) {
             throw new BusinessException("已归档工单不能转接，请发起新工单");
         }
-        if (STATUS_WAIT_CONFIRM.equals(ticket.getStatus())) {
-            throw new BusinessException("工单正在等待用户确认完结，不能转接");
-        }
         CsAgentProfile target = agentService.findByUserId(targetAgentId);
         if (target == null) {
             throw new BusinessException("目标客服不存在");
@@ -317,6 +397,7 @@ public class CsTicketService {
         ticket.setAssignedAgentId(targetAgentId)
                 .setAssignedAt(LocalDateTime.now())
                 .setAgentReadAt(null)
+                .setLastMessageAt(LocalDateTime.now())
                 .setStatus(STATUS_ASSIGNED);
         ticketMapper.updateById(ticket);
         insertMessage(ticketId, "SYSTEM", operatorUserId,
@@ -325,51 +406,61 @@ public class CsTicketService {
     }
 
     @Transactional(rollbackFor = Exception.class)
-    public void requestComplete(Long operatorUserId, Long ticketId) {
-        CsTicket ticket = requireOperatorTicket(operatorUserId, ticketId);
+    public void closeByPortal(Long portalUserId, Long ticketId) {
+        CsTicket ticket = requirePortalTicket(portalUserId, ticketId);
         if (STATUS_ARCHIVED.equals(ticket.getStatus())) {
-            throw new BusinessException("工单已完结");
+            throw new BusinessException("该工单已结束");
         }
-        if (STATUS_WAIT_CONFIRM.equals(ticket.getStatus())) {
-            throw new BusinessException("已提交完结申请，等待用户确认");
-        }
-        if (!STATUS_ASSIGNED.equals(ticket.getStatus()) && !STATUS_PROCESSING.equals(ticket.getStatus())) {
-            throw new BusinessException("当前工单还不能申请完结");
-        }
-        ticket.setStatus(STATUS_WAIT_CONFIRM)
-                .setLastMessageAt(LocalDateTime.now());
-        ticketMapper.updateById(ticket);
-        insertMessage(ticketId, "SYSTEM", operatorUserId,
-                "客服已申请结束本次服务，请门户用户确认。确认前工单仍保持进行中。");
+        archive(ticket, portalUserId, PORTAL_CLOSE_TIP);
     }
 
-    @Transactional(rollbackFor = Exception.class)
-    public void confirmComplete(Long portalUserId, Long ticketId) {
-        CsTicket ticket = requirePortalTicket(portalUserId, ticketId);
-        if (!STATUS_WAIT_CONFIRM.equals(ticket.getStatus())) {
-            throw new BusinessException("当前工单没有待确认的完结申请");
-        }
+    private void archive(CsTicket ticket, Long operatorUserId, String notice) {
         if (ticket.getAssignedAgentId() != null) {
             CsAgentProfile profile = agentService.findByUserId(ticket.getAssignedAgentId());
             if (profile != null) {
-                agentService.clearCurrentTicket(profile, ticketId);
+                agentService.clearCurrentTicket(profile, ticket.getId());
             }
         }
         ticket.setStatus(STATUS_ARCHIVED).setClosedAt(LocalDateTime.now());
         ticketMapper.updateById(ticket);
-        insertMessage(ticketId, "SYSTEM", portalUserId, "用户已确认工单完成，本次服务结束。");
+        insertMessage(ticket.getId(), "SYSTEM", operatorUserId, notice);
     }
 
-    @Transactional(rollbackFor = Exception.class)
-    public void rejectComplete(Long portalUserId, Long ticketId) {
-        CsTicket ticket = requirePortalTicket(portalUserId, ticketId);
-        if (!STATUS_WAIT_CONFIRM.equals(ticket.getStatus())) {
-            throw new BusinessException("当前工单没有待确认的完结申请");
+    /**
+     * 坐席空出名额时，按排队顺序把待接单工单派给在线坐席。
+     */
+    public void assignQueue() {
+        List<CsTicket> waiting = ticketMapper.selectList(Wrappers.<CsTicket>lambdaQuery()
+                .eq(CsTicket::getStatus, STATUS_PENDING)
+                .orderByAsc(CsTicket::getCreatedAt)
+                .orderByAsc(CsTicket::getId));
+        for (CsTicket ticket : waiting) {
+            CsAgentProfile agent = agentService.findAvailableOnline(ticket.getTicketType());
+            if (agent != null) {
+                assignTo(ticket, agent, "工单已自动派遣给 " + agentService.agentName(agent.getUserId()));
+            }
         }
-        ticket.setStatus(STATUS_PROCESSING)
-                .setLastMessageAt(LocalDateTime.now());
-        ticketMapper.updateById(ticket);
-        insertMessage(ticketId, "SYSTEM", portalUserId, "用户暂未确认完结，工单继续处理。");
+    }
+
+    /**
+     * 对方已回复、用户超过配置分钟数未回复时自动结束对话。
+     */
+    public void closeIdleTickets() {
+        int minutes = Math.max(1, csProperties.getIdleCloseMinutes());
+        List<CsTicket> candidates = ticketMapper.selectList(Wrappers.<CsTicket>lambdaQuery()
+                .in(CsTicket::getStatus, List.of(
+                        STATUS_AI, STATUS_PENDING, STATUS_ASSIGNED, STATUS_PROCESSING, STATUS_WAIT_CONFIRM))
+                .lt(CsTicket::getLastMessageAt, LocalDateTime.now().minusMinutes(minutes)));
+        for (CsTicket ticket : candidates) {
+            CsTicketMessage last = messageMapper.selectOne(Wrappers.<CsTicketMessage>lambdaQuery()
+                    .eq(CsTicketMessage::getTicketId, ticket.getId())
+                    .orderByDesc(CsTicketMessage::getId)
+                    .last("LIMIT 1"));
+            if (last == null || SENDER_PORTAL.equals(last.getSenderType())) {
+                continue;
+            }
+            archive(ticket, null, "超过 " + minutes + " 分钟未收到你的回复，本次对话已自动结束。");
+        }
     }
 
     public CsOnlineInbox onlineInbox(Long agentUserId) {
@@ -395,20 +486,49 @@ public class CsTicketService {
                 views);
     }
 
+    /**
+     * 一次评价覆盖本次对话里所有参与过的客服；用户没有评价的对话按 3 分计入。
+     */
     public List<CsRankingView> ranking() {
         List<CsAgentView> agents = agentService.listAgents(null);
+        List<CsTicket> archived = ticketMapper.selectList(Wrappers.<CsTicket>lambdaQuery()
+                .eq(CsTicket::getStatus, STATUS_ARCHIVED));
+        Map<Long, Set<Long>> participants = new HashMap<>();
+        if (!archived.isEmpty()) {
+            List<CsTicketMessage> replies = messageMapper.selectList(Wrappers.<CsTicketMessage>lambdaQuery()
+                    .eq(CsTicketMessage::getSenderType, SENDER_AGENT)
+                    .in(CsTicketMessage::getTicketId, archived.stream().map(CsTicket::getId).toList()));
+            for (CsTicketMessage reply : replies) {
+                if (reply.getSenderId() != null) {
+                    participants.computeIfAbsent(reply.getTicketId(), key -> new LinkedHashSet<>())
+                            .add(reply.getSenderId());
+                }
+            }
+        }
+
+        Map<Long, Integer> processedByAgent = new HashMap<>();
+        Map<Long, Integer> scoreTotalByAgent = new HashMap<>();
+        Map<Long, Integer> ratedByAgent = new HashMap<>();
+        for (CsTicket ticket : archived) {
+            Set<Long> agentIds = participants.computeIfAbsent(ticket.getId(), key -> new LinkedHashSet<>());
+            if (ticket.getAssignedAgentId() != null) {
+                agentIds.add(ticket.getAssignedAgentId());
+            }
+            int score = ticket.getRating() == null ? DEFAULT_RATING : ticket.getRating();
+            for (Long agentId : agentIds) {
+                processedByAgent.merge(agentId, 1, Integer::sum);
+                scoreTotalByAgent.merge(agentId, score, Integer::sum);
+                if (ticket.getRating() != null) {
+                    ratedByAgent.merge(agentId, 1, Integer::sum);
+                }
+            }
+        }
+
         List<RankRecord> records = new ArrayList<>();
         for (CsAgentView agent : agents) {
-            List<CsTicket> processed = ticketMapper.selectList(Wrappers.<CsTicket>lambdaQuery()
-                    .eq(CsTicket::getAssignedAgentId, agent.userId())
-                    .eq(CsTicket::getStatus, STATUS_ARCHIVED));
-            double average = processed.stream()
-                    .filter(ticket -> ticket.getRating() != null)
-                    .mapToInt(CsTicket::getRating)
-                    .average()
-                    .orElse(0);
-            long ratingCount = processed.stream().filter(ticket -> ticket.getRating() != null).count();
-            records.add(new RankRecord(agent, processed.size(), average, ratingCount));
+            int processed = processedByAgent.getOrDefault(agent.userId(), 0);
+            double average = processed == 0 ? 0 : scoreTotalByAgent.getOrDefault(agent.userId(), 0) * 1.0 / processed;
+            records.add(new RankRecord(agent, processed, average, ratedByAgent.getOrDefault(agent.userId(), 0)));
         }
         records.sort(Comparator
                 .comparingLong(RankRecord::processedCount).reversed()
@@ -429,38 +549,43 @@ public class CsTicketService {
         return result;
     }
 
+    /**
+     * 只派给在线且未满员的坐席；没有就排队等待，由 assignQueue 在有人空出名额时接手。
+     */
     private void assignRandom(CsTicket ticket) {
-        if ("TECH".equals(ticket.getTicketType())) {
-            CsAgentProfile tech = agentService.findAvailableOnline("TECH");
-            if (tech == null) {
-                ticket.setStatus(STATUS_PENDING);
-                ticketMapper.updateById(ticket);
-                insertMessage(ticket.getId(), "SYSTEM", null, BUSY_TIP);
-                return;
-            }
-            assignTo(ticket, tech, "工单已派遣给技术客服 " + agentService.agentName(tech.getUserId()));
-            return;
-        }
-
-        CsAgentProfile online = agentService.findAvailableOnline("CHAT");
+        CsAgentProfile online = agentService.findAvailableOnline(ticket.getTicketType());
         if (online != null) {
             assignTo(ticket, online, "工单已自动派遣给 " + agentService.agentName(online.getUserId()));
             return;
         }
-        if (agentService.hasOnlineAgents("CHAT")) {
-            ticket.setStatus(STATUS_PENDING);
-            ticketMapper.updateById(ticket);
-            insertMessage(ticket.getId(), "SYSTEM", null, BUSY_TIP);
-            return;
-        }
-        CsAgentProfile fallback = agentService.findRandomByType("CHAT");
-        if (fallback != null) {
-            assignTo(ticket, fallback, WORKING_HOURS_TIP);
-            return;
-        }
         ticket.setStatus(STATUS_PENDING);
         ticketMapper.updateById(ticket);
-        insertMessage(ticket.getId(), "SYSTEM", null, WORKING_HOURS_TIP);
+        Integer ahead = queueAhead(ticket);
+        String reason = agentService.hasOnlineAgents(ticket.getTicketType())
+                ? "当前在线客服繁忙" : "当前暂无在线客服";
+        insertMessage(ticket.getId(), "SYSTEM", null, ahead == null || ahead == 0
+                ? reason + "，已为你排队，客服空出名额后会立即为你接入。"
+                : reason + "，已为你排队，前面还有 " + ahead + " 人。");
+    }
+
+    private Integer queueAhead(CsTicket ticket) {
+        if (!STATUS_PENDING.equals(ticket.getStatus())) {
+            return null;
+        }
+        LocalDateTime createdAt = ticket.getCreatedAt();
+        Long count = ticketMapper.selectCount(Wrappers.<CsTicket>lambdaQuery()
+                .eq(CsTicket::getStatus, STATUS_PENDING)
+                .eq(CsTicket::getTicketType, ticket.getTicketType())
+                .lt(CsTicket::getCreatedAt, createdAt));
+        if (count == null) {
+            return 0;
+        }
+        long sameTime = ticketMapper.selectCount(Wrappers.<CsTicket>lambdaQuery()
+                .eq(CsTicket::getStatus, STATUS_PENDING)
+                .eq(CsTicket::getTicketType, ticket.getTicketType())
+                .eq(CsTicket::getCreatedAt, createdAt)
+                .lt(CsTicket::getId, ticket.getId()));
+        return (int) (count + sameTime);
     }
 
     private void assignTo(CsTicket ticket, CsAgentProfile agent, String notice) {
@@ -468,20 +593,29 @@ public class CsTicketService {
         ticket.setAssignedAgentId(agent.getUserId())
                 .setAssignedAt(LocalDateTime.now())
                 .setAgentReadAt(null)
+                .setLastMessageAt(LocalDateTime.now())
                 .setStatus(STATUS_ASSIGNED);
         ticketMapper.updateById(ticket);
         insertMessage(ticket.getId(), "SYSTEM", null, notice);
     }
 
     private CsTicketDetail detail(CsTicket ticket) {
-        List<CsMessageView> messages = messageMapper.selectList(Wrappers.<CsTicketMessage>lambdaQuery()
-                        .eq(CsTicketMessage::getTicketId, ticket.getId())
-                        .orderByAsc(CsTicketMessage::getId))
-                .stream().map(this::toMessageView).toList();
-        return new CsTicketDetail(toView(ticket), messages);
+        List<CsTicketMessage> messages = messageMapper.selectList(Wrappers.<CsTicketMessage>lambdaQuery()
+                .eq(CsTicketMessage::getTicketId, ticket.getId())
+                .orderByAsc(CsTicketMessage::getId));
+        return new CsTicketDetail(
+                toView(ticket, agentNames(ticket.getAssignedAgentId(), messages)),
+                messages.stream().map(this::toMessageView).toList());
     }
 
     private CsTicketView toView(CsTicket ticket) {
+        List<CsTicketMessage> replies = messageMapper.selectList(Wrappers.<CsTicketMessage>lambdaQuery()
+                .eq(CsTicketMessage::getTicketId, ticket.getId())
+                .eq(CsTicketMessage::getSenderType, SENDER_AGENT));
+        return toView(ticket, agentNames(ticket.getAssignedAgentId(), replies));
+    }
+
+    private CsTicketView toView(CsTicket ticket, List<String> agentNames) {
         BizUser portalUser = bizUserMapper.selectById(ticket.getPortalUserId());
         String portalName = portalUser == null ? "门户用户"
                 : StrUtil.blankToDefault(portalUser.getNickname(), portalUser.getUsername());
@@ -498,6 +632,7 @@ public class CsTicketService {
                 portalName,
                 ticket.getAssignedAgentId(),
                 agentService.agentName(ticket.getAssignedAgentId()),
+                agentNames,
                 unread,
                 ticket.getRating(),
                 ticket.getFeedback(),
@@ -505,15 +640,34 @@ public class CsTicketService {
                 ticket.getLastMessageAt(),
                 ticket.getClosedAt(),
                 ticket.getCreatedAt(),
-                ticket.getUpdatedAt());
+                ticket.getUpdatedAt(),
+                queueAhead(ticket));
+    }
+
+    /**
+     * 本次对话里参与过的全部客服：接单客服加上所有回复过的客服。
+     */
+    private List<String> agentNames(Long assignedAgentId, List<CsTicketMessage> messages) {
+        Set<Long> agentIds = new LinkedHashSet<>();
+        if (assignedAgentId != null) {
+            agentIds.add(assignedAgentId);
+        }
+        for (CsTicketMessage message : messages) {
+            if (SENDER_AGENT.equals(message.getSenderType()) && message.getSenderId() != null) {
+                agentIds.add(message.getSenderId());
+            }
+        }
+        return agentIds.stream().map(agentService::agentName).toList();
     }
 
     private CsMessageView toMessageView(CsTicketMessage message) {
         String name;
-        if ("PORTAL".equals(message.getSenderType())) {
+        if (SENDER_PORTAL.equals(message.getSenderType())) {
             BizUser user = bizUserMapper.selectById(message.getSenderId());
             name = user == null ? "门户用户" : StrUtil.blankToDefault(user.getNickname(), user.getUsername());
-        } else if ("AGENT".equals(message.getSenderType())) {
+        } else if (SENDER_AI.equals(message.getSenderType())) {
+            name = AI_NAME;
+        } else if (SENDER_AGENT.equals(message.getSenderType())) {
             name = agentService.agentName(message.getSenderId());
         } else {
             name = "系统";
@@ -547,22 +701,6 @@ public class CsTicketService {
             throw new BusinessException("当前账号不是客服坐席");
         }
         return profile;
-    }
-
-    private CsTicket requireAgentTicket(Long agentUserId, Long ticketId) {
-        CsTicket ticket = requireExisting(ticketId);
-        boolean superAdmin = LoginUserContext.require().isSuperAdmin();
-        if (superAdmin) {
-            return ticket;
-        }
-        CsAgentProfile profile = requireAgent(agentUserId);
-        boolean assigned = agentUserId.equals(ticket.getAssignedAgentId());
-        boolean pendingSameType = STATUS_PENDING.equals(ticket.getStatus())
-                && profile.getServiceType().equals(ticket.getTicketType());
-        if (!assigned && !pendingSameType) {
-            throw new BusinessException("工单不存在或无权访问");
-        }
-        return ticket;
     }
 
     private CsTicket requireOperatorTicket(Long operatorUserId, Long ticketId) {

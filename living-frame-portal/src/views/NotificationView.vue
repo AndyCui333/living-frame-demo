@@ -115,7 +115,7 @@ async function openNotification(item: NotificationItem) {
     notifyChanged()
   }
   if (item.targetType === 'CS_TICKET' && item.targetId) {
-    openChat('CHAT', false, item.targetId)
+    openChat(item.targetId)
     await router.push('/')
   }
 }

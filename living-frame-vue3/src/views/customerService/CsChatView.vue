@@ -1,10 +1,9 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { useRoute } from 'vue-router'
-import { ElMessage, ElMessageBox } from 'element-plus'
-import { ChatDotRound, CircleCheck, Promotion, Refresh, Switch, Tickets } from '@element-plus/icons-vue'
+import { ElMessage } from 'element-plus'
+import { ChatDotRound, Promotion, Refresh, Switch, Tickets } from '@element-plus/icons-vue'
 import {
-  archiveCsTicket,
   dispatchCsTicket,
   getCsAgents,
   getCsTicketDetail,
@@ -14,9 +13,11 @@ import {
   replyCsTicket,
   transferCsTicket,
 } from '@/api/customerService'
+import { useAuthStore } from '@/stores/auth'
 import type { CsAgent, CsMessage, CsTicket } from '@/types/api'
 
 const route = useRoute()
+const auth = useAuthStore()
 
 const tickets = ref<CsTicket[]>([])
 const activeTicket = ref<CsTicket | null>(null)
@@ -32,28 +33,44 @@ const selectedAgentId = ref('')
 const messagesEl = ref<HTMLElement>()
 
 const activeId = computed(() => activeTicket.value?.id)
-const canReply = computed(() => activeTicket.value !== null
-  && ['ASSIGNED', 'PROCESSING', 'WAIT_CONFIRM'].includes(activeTicket.value.status))
-const canTransfer = computed(() => activeTicket.value !== null
-  && ['ASSIGNED', 'PROCESSING'].includes(activeTicket.value.status))
-const canArchive = computed(() => activeTicket.value !== null
-  && ['ASSIGNED', 'PROCESSING'].includes(activeTicket.value.status))
+const currentUserId = computed(() => auth.user?.id ?? '')
+/** 只有接单客服可以操作，其他客服只能查看该会话。 */
+const isMine = computed(() => !!activeTicket.value
+  && !!activeTicket.value.assignedAgentId
+  && activeTicket.value.assignedAgentId === currentUserId.value)
+const canReply = computed(() => isMine.value
+  && ['ASSIGNED', 'PROCESSING'].includes(activeTicket.value!.status))
+const canTransfer = computed(() => isMine.value
+  && ['ASSIGNED', 'PROCESSING'].includes(activeTicket.value!.status))
 const canDispatch = computed(() => activeTicket.value?.status === 'PENDING')
 
 const statusLabels: Record<string, string> = {
-  PENDING: '待派遣',
+  AI_SERVING: '智能客服接待中',
+  PENDING: '排队等待',
   ASSIGNED: '已接单',
   PROCESSING: '处理中',
   WAIT_CONFIRM: '待用户确认完结',
-  ARCHIVED: '已完结',
+  ARCHIVED: '已结束',
 }
 
 function statusType(status: string): 'warning' | 'primary' | 'success' | 'info' {
   if (status === 'PENDING') return 'warning'
+  if (status === 'AI_SERVING') return 'primary'
   if (status === 'ASSIGNED') return 'primary'
   if (status === 'PROCESSING') return 'success'
   if (status === 'WAIT_CONFIRM') return 'warning'
   return 'info'
+}
+
+function mine(ticket: CsTicket): boolean {
+  return !!ticket.assignedAgentId && ticket.assignedAgentId === currentUserId.value
+}
+
+function sortTickets(list: CsTicket[]): CsTicket[] {
+  return [...list].sort((a, b) => {
+    const rank = (ticket: CsTicket) => (mine(ticket) ? (ticket.unread ? 0 : 1) : 2)
+    return rank(a) - rank(b)
+  })
 }
 
 function typeLabel(type: string): string {
@@ -72,7 +89,7 @@ function formatTime(value?: string | null): string {
 async function loadTickets(keepActive = true) {
   loading.value = true
   try {
-    tickets.value = await getCsTickets()
+    tickets.value = sortTickets(await getCsTickets('OPEN'))
     const current = keepActive ? tickets.value.find((item) => item.id === activeId.value) : undefined
     const next = current ?? tickets.value[0]
     if (next) {
@@ -93,7 +110,7 @@ async function openTicket(ticket: CsTicket) {
     const detail = await getCsTicketDetail(ticket.id)
     activeTicket.value = detail.ticket
     messages.value = detail.messages
-    if (detail.ticket.assignedAgentId) {
+    if (mine(detail.ticket)) {
       await markCsTicketRead(detail.ticket.id).catch(() => undefined)
     }
     await scrollToBottom()
@@ -143,28 +160,6 @@ async function confirmTransfer() {
   await loadTickets()
 }
 
-async function confirmArchive() {
-  if (!activeTicket.value) return
-  try {
-    await ElMessageBox.confirm(
-      '提交完结申请后，门户用户会收到确认提示；只有用户确认后工单才会真正结束并归档，客服不能单方面完结。',
-      '申请完结',
-      {
-        type: 'warning',
-        confirmButtonText: '提交申请',
-        cancelButtonText: '取消',
-      },
-    )
-    await archiveCsTicket(activeTicket.value.id)
-    ElMessage.success('已提交完结申请，等待用户确认')
-    await loadTickets()
-    const refreshed = tickets.value.find((ticket) => ticket.id === activeTicket.value?.id)
-    if (refreshed) await openTicket(refreshed)
-  } catch {
-    // 用户取消
-  }
-}
-
 async function dispatchTicket() {
   if (!activeTicket.value) return
   await dispatchCsTicket(activeTicket.value.id)
@@ -204,16 +199,20 @@ let refreshTimer: number | undefined
 async function refreshSilently() {
   if (loading.value || detailLoading.value || sending.value) return
   try {
-    const list = await getCsTickets()
+    const list = sortTickets(await getCsTickets('OPEN'))
     tickets.value = list
     if (!activeId.value) return
     const fresh = list.find((item) => item.id === activeId.value)
-    if (!fresh) return
+    if (!fresh) {
+      activeTicket.value = null
+      messages.value = []
+      return
+    }
     const detail = await getCsTicketDetail(fresh.id)
     const changed = messages.value.length !== detail.messages.length
     activeTicket.value = detail.ticket
     messages.value = detail.messages
-    if (detail.ticket.assignedAgentId) {
+    if (mine(detail.ticket)) {
       await markCsTicketRead(detail.ticket.id).catch(() => undefined)
     }
     if (changed) await scrollToBottom()
@@ -228,7 +227,7 @@ async function refreshSilently() {
     <div class="page-heading">
       <div>
         <h1 class="page-title">客服聊天</h1>
-        <p class="page-subtitle">处理分配给你的客服会话，支持转接、截单归档和实时回复。</p>
+        <p class="page-subtitle">进行中的会话对全体客服可见，只有你接单的会话可以回复和转接；对话结束后生成工单。</p>
       </div>
       <el-button :icon="Refresh" :loading="loading" @click="loadTickets()">刷新</el-button>
     </div>
@@ -236,7 +235,7 @@ async function refreshSilently() {
     <div class="cs-chat-shell">
       <aside class="ticket-list" v-loading="loading">
         <div class="ticket-list-head">
-          <span>待处理会话</span>
+          <span>进行中的会话</span>
           <el-tag size="small" effect="plain" round>{{ tickets.length }}</el-tag>
         </div>
         <button
@@ -244,7 +243,7 @@ async function refreshSilently() {
           :key="ticket.id"
           type="button"
           class="ticket-item"
-          :class="{ active: ticket.id === activeId }"
+          :class="{ active: ticket.id === activeId, mine: mine(ticket) }"
           @click="openTicket(ticket)"
         >
           <div class="ticket-item-top">
@@ -255,10 +254,15 @@ async function refreshSilently() {
           </div>
           <span class="ticket-item-meta">
             {{ ticket.ticketNo }} · {{ ticket.portalUserName }} · {{ typeLabel(ticket.ticketType) }}
+            <template v-if="ticket.assignedAgentName"> · 客服 {{ ticket.assignedAgentName }}</template>
           </span>
-          <span class="ticket-item-time">{{ formatTime(ticket.lastMessageAt || ticket.updatedAt) }}</span>
+          <span class="ticket-item-time">
+            <el-tag v-if="mine(ticket)" size="small" type="success" effect="plain">我的</el-tag>
+            <el-tag v-else size="small" type="info" effect="plain">只读</el-tag>
+            {{ formatTime(ticket.lastMessageAt || ticket.updatedAt) }}
+          </span>
         </button>
-        <el-empty v-if="!tickets.length" description="暂时没有待处理会话" :image-size="70" />
+        <el-empty v-if="!tickets.length" description="暂时没有会话" :image-size="70" />
       </aside>
 
       <section class="chat-panel">
@@ -296,27 +300,17 @@ async function refreshSilently() {
               >
                 转接
               </el-button>
-              <el-button
-                v-if="canArchive"
-                v-permission="'cs:ticket:close'"
-                type="warning"
-                plain
-                :icon="CircleCheck"
-                @click="confirmArchive"
-              >
-                申请完结
-              </el-button>
             </div>
           </header>
 
-          <div v-if="activeTicket.status === 'ARCHIVED'" class="archived-banner">
-            该工单已结束，客服和用户都不能继续在此对话中发送消息；用户需要发起新工单。
-          </div>
-          <div v-else-if="activeTicket.status === 'WAIT_CONFIRM'" class="waiting-banner">
-            已提交完结申请，等待门户用户确认；确认前工单仍保持进行中。
+          <div v-if="activeTicket.status === 'AI_SERVING'" class="waiting-banner">
+            用户正在与智能客服对话；连续两次回复「人工」后才会转接人工。
           </div>
           <div v-else-if="activeTicket.status === 'PENDING'" class="waiting-banner">
-            当前暂无可用在线客服，工单正在排队等待。
+            当前暂无可用在线客服，会话正在排队等待{{ activeTicket.queueAhead ? `，前面还有 ${activeTicket.queueAhead} 人` : '' }}。
+          </div>
+          <div v-else-if="!isMine" class="archived-banner">
+            该会话由 {{ activeTicket.assignedAgentName || '其他客服' }} 接单，你只能查看。
           </div>
 
           <div ref="messagesEl" v-loading="detailLoading" class="message-stream">
@@ -335,7 +329,7 @@ async function refreshSilently() {
             <el-empty v-if="!detailLoading && !messages.length" description="还没有消息" :image-size="60" />
           </div>
 
-          <footer v-if="activeTicket.status !== 'ARCHIVED'" class="reply-box">
+          <footer class="reply-box">
             <el-input
               v-model="reply"
               type="textarea"
@@ -343,7 +337,7 @@ async function refreshSilently() {
               maxlength="5000"
               show-word-limit
               resize="none"
-              placeholder="回复门户用户..."
+              :placeholder="canReply ? '回复门户用户...' : '只有接单客服可以回复'"
               :disabled="!canReply || sending"
               @keydown.enter.exact.prevent="sendReply"
             />
@@ -481,6 +475,16 @@ async function refreshSilently() {
   white-space: nowrap;
 }
 
+.ticket-item-time {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.ticket-item.mine {
+  background: #f6f9ff;
+}
+
 .chat-panel {
   display: flex;
   flex: 1;
@@ -577,6 +581,11 @@ async function refreshSilently() {
   color: #8d96a8;
   background: #f4f5f8;
   font-size: 10px;
+}
+
+.cs-message.ai .cs-message-bubble {
+  border-color: #dfe5ff;
+  background: #f6f8ff;
 }
 
 .reply-box {

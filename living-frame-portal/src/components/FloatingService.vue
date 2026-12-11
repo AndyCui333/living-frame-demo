@@ -1,13 +1,14 @@
 <script setup lang="ts">
-import { nextTick, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
-import { useRoute } from 'vue-router'
+import { onMounted, onUnmounted, reactive, ref } from 'vue'
 import { openChat } from '../chatState'
 
 const SIZE = 48
 const MARGIN = 14
-const BOTTOM_SPACE = 78
+/** 顶部保留：避开标题栏和右上角的消息铃铛。 */
+const TOP_RESERVE = 84
+/** 底部保留：避开底部导航和「我的」页的账号按钮区域，所有页面统一。 */
+const BOTTOM_RESERVE = 190
 const STORAGE_KEY = 'living-frame-portal-service-position'
-const route = useRoute()
 
 const buttonRef = ref(null)
 const position = reactive({ x: 0, y: 0 })
@@ -21,21 +22,13 @@ let originY = 0
 function bounds() {
   const shell = document.querySelector('.portal-shell')
   const rect = shell ? shell.getBoundingClientRect() : { left: 0, right: window.innerWidth, top: 0 }
-  let maxY = window.innerHeight - BOTTOM_SPACE - SIZE
-  if (route.name === 'me') {
-    const actions = document.querySelector('.account-actions')
-    if (actions) {
-      const actionsRect = actions.getBoundingClientRect()
-      if (actionsRect.height > 0) {
-        maxY = Math.min(maxY, actionsRect.top - SIZE - 12)
-      }
-    }
-  }
+  const minY = Math.max(rect.top, 0) + TOP_RESERVE
+  const maxY = window.innerHeight - BOTTOM_RESERVE - SIZE
   return {
     minX: rect.left + MARGIN,
     maxX: rect.right - SIZE - MARGIN,
-    minY: Math.max(rect.top + MARGIN, 12),
-    maxY: Math.max(Math.max(rect.top + MARGIN, 12), maxY),
+    minY,
+    maxY: Math.max(minY, maxY),
   }
 }
 
@@ -101,7 +94,7 @@ function onPointerUp() {
     localStorage.setItem(STORAGE_KEY, JSON.stringify({ x: position.x, y: position.y }))
     return
   }
-  openChat('CHAT')
+  openChat()
 }
 
 function onResize() {
@@ -117,16 +110,6 @@ onMounted(() => {
   window.addEventListener('resize', onResize)
   window.addEventListener('scroll', onViewportChange, { passive: true })
 })
-
-watch(
-  () => route.name,
-  async () => {
-    await nextTick()
-    resetToDefault()
-    clampPosition()
-    localStorage.setItem(STORAGE_KEY, JSON.stringify({ x: position.x, y: position.y }))
-  },
-)
 
 onUnmounted(() => {
   window.removeEventListener('resize', onResize)
@@ -146,7 +129,7 @@ onUnmounted(() => {
     @pointerdown.prevent="onPointerDown"
   >
     <span class="service-halo"></span>
-    <svg viewBox="0 0 24 24" aria-hidden="true">
+    <svg viewBox="0 1.3 24 24" aria-hidden="true">
       <path d="M4.8 13.3v-1.5a7.2 7.2 0 0 1 14.4 0v1.5" />
       <rect x="3.5" y="13" width="4.2" height="6.2" rx="2.1" />
       <rect x="16.3" y="13" width="4.2" height="6.2" rx="2.1" />

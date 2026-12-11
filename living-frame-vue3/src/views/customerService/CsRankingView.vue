@@ -8,16 +8,16 @@ const loading = ref(false)
 const rows = ref<CsRanking[]>([])
 
 const totalProcessed = computed(() => rows.value.reduce((total, item) => total + (item.processedCount || 0), 0))
-const ratedAgents = computed(() => rows.value.filter((item) => item.ratingCount > 0))
+const scoredAgents = computed(() => rows.value.filter((item) => item.processedCount > 0))
 const averageRating = computed(() => {
-  if (!ratedAgents.value.length) return '0.00'
-  const total = ratedAgents.value.reduce((sum, item) => sum + Number(item.averageRating || 0), 0)
-  return (total / ratedAgents.value.length).toFixed(2)
+  if (!scoredAgents.value.length) return '0.00'
+  const total = scoredAgents.value.reduce((sum, item) => sum + Number(item.averageRating || 0), 0)
+  return (total / scoredAgents.value.length).toFixed(2)
 })
 
 const summary = computed(() => [
   { label: '参与排名', value: rows.value.length, unit: '位客服' },
-  { label: '累计处理', value: totalProcessed.value, unit: '个工单' },
+  { label: '累计工单', value: totalProcessed.value, unit: '个' },
   { label: '平均评分', value: averageRating.value, unit: '分' },
 ])
 
@@ -46,7 +46,7 @@ onMounted(loadRanking)
     <div class="page-heading">
       <div>
         <h1 class="page-title">客服排行</h1>
-        <p class="page-subtitle">按已归档工单处理数量和平均评分综合展示客服服务表现。</p>
+        <p class="page-subtitle">按已结束工单数量和平均评分综合展示客服服务表现；一次评价覆盖本次对话的所有客服。</p>
       </div>
       <el-button :icon="Refresh" :loading="loading" @click="loadRanking">刷新排行</el-button>
     </div>
@@ -55,7 +55,7 @@ onMounted(loadRanking)
       type="info"
       :closable="false"
       show-icon
-      title="排名规则：按已归档处理数量排序，处理数量相同则按平均评分排序"
+      title="排名规则：按已结束工单数量排序，数量相同则按平均评分排序；用户没有评价的对话按 3 分计入"
       class="ranking-tip"
     />
 
@@ -97,7 +97,7 @@ onMounted(loadRanking)
         </el-table-column>
         <el-table-column
           prop="processedCount"
-          label="处理数量"
+          label="工单数量"
           width="132"
           align="center"
           header-align="center"
@@ -112,11 +112,11 @@ onMounted(loadRanking)
           :sort-method="ratingSortMethod"
         >
           <template #default="{ row }">
-            <span v-if="row.ratingCount > 0" class="rating-value">{{ row.averageRating }} 分</span>
+            <span v-if="row.processedCount > 0" class="rating-value">{{ row.averageRating }} 分</span>
             <span v-else class="rating-empty">暂无评分</span>
           </template>
         </el-table-column>
-        <el-table-column prop="ratingCount" label="评价数" width="110" align="center" header-align="center" />
+        <el-table-column prop="ratingCount" label="已评价数" width="110" align="center" header-align="center" />
         <template #empty>
           <el-empty description="暂无排名数据" :image-size="80" />
         </template>

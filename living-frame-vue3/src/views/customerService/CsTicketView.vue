@@ -1,54 +1,28 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref } from 'vue'
-import { ElMessage, ElMessageBox } from 'element-plus'
-import { CircleCheck, Refresh, Switch, Tickets, View } from '@element-plus/icons-vue'
-import {
-  archiveCsTicket,
-  dispatchCsTicket,
-  getCsAgents,
-  getCsTicketDetail,
-  getCsTickets,
-  markCsTicketRead,
-  transferCsTicket,
-} from '@/api/customerService'
+import { Refresh, View } from '@element-plus/icons-vue'
+import { getCsTicketDetail, getCsTickets, markCsTicketRead } from '@/api/customerService'
 import { useAuthStore } from '@/stores/auth'
-import type { CsAgent, CsMessage, CsTicket } from '@/types/api'
+import type { CsMessage, CsTicket } from '@/types/api'
 
 const auth = useAuthStore()
 const rows = ref<CsTicket[]>([])
 const loading = ref(false)
-const statusFilter = ref('')
 const typeFilter = ref('')
-const transferVisible = ref(false)
-const transferLoading = ref(false)
 const activeTicket = ref<CsTicket | null>(null)
-const agents = ref<CsAgent[]>([])
-const selectedAgentId = ref('')
 const detailVisible = ref(false)
 const detailLoading = ref(false)
 const detailMessages = ref<CsMessage[]>([])
 
 const isSuperAdmin = computed(() => auth.isSuperAdmin)
 const filteredRows = computed(() => rows.value.filter((row) => {
-  if (statusFilter.value && row.status !== statusFilter.value) return false
   if (typeFilter.value && row.ticketType !== typeFilter.value) return false
   return true
 }))
 
-const statusLabels: Record<string, string> = {
-  PENDING: '待派遣',
-  ASSIGNED: '已接单',
-  PROCESSING: '处理中',
-  WAIT_CONFIRM: '待用户确认完结',
-  ARCHIVED: '已完结',
-}
-
-function statusType(status: string): 'warning' | 'primary' | 'success' | 'info' {
-  if (status === 'PENDING') return 'warning'
-  if (status === 'ASSIGNED') return 'primary'
-  if (status === 'PROCESSING') return 'success'
-  if (status === 'WAIT_CONFIRM') return 'warning'
-  return 'info'
+/** 用户没有评价的对话按 3 分计入。 */
+function effectiveRating(ticket: CsTicket): number {
+  return ticket.rating ?? 3
 }
 
 function typeLabel(type: string): string {
@@ -67,57 +41,10 @@ function formatTime(value?: string | null): string {
 async function loadTickets() {
   loading.value = true
   try {
-    rows.value = await getCsTickets()
+    rows.value = await getCsTickets('CLOSED')
   } finally {
     loading.value = false
   }
-}
-
-async function openTransfer(ticket: CsTicket) {
-  activeTicket.value = ticket
-  transferVisible.value = true
-  transferLoading.value = true
-  selectedAgentId.value = ''
-  try {
-    const all = await getCsAgents()
-    agents.value = all.filter((agent) => ticket.ticketType === 'TECH'
-      ? agent.serviceType === 'TECH'
-      : ['CHAT', 'TECH'].includes(agent.serviceType))
-  } finally {
-    transferLoading.value = false
-  }
-}
-
-async function confirmTransfer() {
-  if (!activeTicket.value || !selectedAgentId.value) {
-    ElMessage.warning('请选择转接客服')
-    return
-  }
-  await transferCsTicket(activeTicket.value.id, selectedAgentId.value)
-  ElMessage.success('工单已转接')
-  transferVisible.value = false
-  await loadTickets()
-}
-
-async function archive(ticket: CsTicket) {
-  try {
-    await ElMessageBox.confirm(
-      `确定对工单「${ticket.title}」提交完结申请吗？必须由门户用户确认后才会结束，客服不能直接归档。`,
-      '申请完结',
-      { type: 'warning', confirmButtonText: '提交申请', cancelButtonText: '取消' },
-    )
-    await archiveCsTicket(ticket.id)
-    ElMessage.success('已提交完结申请，等待门户用户确认')
-    await loadTickets()
-  } catch {
-    // 用户取消
-  }
-}
-
-async function dispatch(ticket: CsTicket) {
-  await dispatchCsTicket(ticket.id)
-  ElMessage.success('工单已派遣')
-  await loadTickets()
 }
 
 async function openDetail(ticket: CsTicket) {
@@ -128,17 +55,12 @@ async function openDetail(ticket: CsTicket) {
     const detail = await getCsTicketDetail(ticket.id)
     activeTicket.value = detail.ticket
     detailMessages.value = detail.messages
-    if (detail.ticket.assignedAgentId) {
+    if (detail.ticket.assignedAgentId && detail.ticket.assignedAgentId === auth.user?.id) {
       await markCsTicketRead(detail.ticket.id).catch(() => undefined)
     }
   } finally {
     detailLoading.value = false
   }
-}
-
-function canOperate(ticket: CsTicket): boolean {
-  return ['ASSIGNED', 'PROCESSING'].includes(ticket.status)
-    && (isSuperAdmin.value || ticket.assignedAgentId === auth.user?.id)
 }
 
 onMounted(() => {
@@ -155,7 +77,7 @@ let refreshTimer: number | undefined
 async function refreshTickets() {
   if (loading.value) return
   try {
-    rows.value = await getCsTickets()
+    rows.value = await getCsTickets('CLOSED')
   } catch {
     // 下一轮继续刷新
   }
@@ -167,7 +89,7 @@ async function refreshTickets() {
     <div class="page-heading">
       <div>
         <h1 class="page-title">工单流程</h1>
-        <p class="page-subtitle">查看工单流转、转接客服、截单归档，门户用户可在归档后评价。</p>
+        <p class="page-subtitle">每次对话结束（用户主动结束或 5 分钟未回复自动结束）都会生成一张工单；所有客服都能查看。</p>
       </div>
       <div class="heading-actions">
         <el-button :icon="Refresh" :loading="loading" @click="loadTickets">刷新</el-button>
@@ -177,13 +99,6 @@ async function refreshTickets() {
     <div class="card">
       <div class="toolbar">
         <div class="toolbar-left">
-          <el-select v-model="statusFilter" placeholder="工单状态" clearable style="width: 140px">
-            <el-option label="待派遣" value="PENDING" />
-            <el-option label="已接单" value="ASSIGNED" />
-            <el-option label="处理中" value="PROCESSING" />
-            <el-option label="待用户确认完结" value="WAIT_CONFIRM" />
-            <el-option label="已完结" value="ARCHIVED" />
-          </el-select>
           <el-select v-if="isSuperAdmin" v-model="typeFilter" placeholder="客服类型" clearable style="width: 140px">
             <el-option label="在线聊天" value="CHAT" />
             <el-option label="技术客服" value="TECH" />
@@ -210,54 +125,30 @@ async function refreshTickets() {
               <el-tag size="small" effect="plain">{{ typeLabel(row.ticketType) }}</el-tag>
             </template>
           </el-table-column>
-          <el-table-column label="状态" width="105">
+          <el-table-column label="参与客服" min-width="160">
             <template #default="{ row }">
-              <el-tag :type="statusType(row.status)" size="small" effect="plain">
-                {{ statusLabels[row.status] ?? row.status }}
-              </el-tag>
+              {{ row.agentNames.length ? row.agentNames.join('、') : '无人工客服参与' }}
             </template>
           </el-table-column>
-          <el-table-column label="接单客服" width="130">
-            <template #default="{ row }">{{ row.assignedAgentName || '待派遣' }}</template>
+          <el-table-column label="结束时间" width="130">
+            <template #default="{ row }">{{ formatTime(row.closedAt) }}</template>
           </el-table-column>
-          <el-table-column label="更新时间" width="130">
-            <template #default="{ row }">{{ formatTime(row.updatedAt) }}</template>
+          <el-table-column label="评分" width="130">
+            <template #default="{ row }">
+              <span class="rating-value">{{ effectiveRating(row as CsTicket) }} 分</span>
+              <el-tag v-if="row.rating == null" size="small" type="info" effect="plain">默认</el-tag>
+            </template>
           </el-table-column>
-          <el-table-column label="操作" width="230" fixed="right">
+          <el-table-column label="评价内容" min-width="200">
+            <template #default="{ row }">
+              <span class="feedback-cell">{{ row.feedback || '—' }}</span>
+            </template>
+          </el-table-column>
+          <el-table-column label="操作" width="90" fixed="right">
             <template #default="{ row }">
               <el-tooltip content="详情" placement="top">
                 <el-button link type="primary" :icon="View" @click="openDetail(row as CsTicket)" />
               </el-tooltip>
-              <el-button
-                v-if="row.status === 'PENDING'"
-                v-permission="'cs:ticket:dispatch'"
-                link
-                type="primary"
-                :icon="Tickets"
-                @click="dispatch(row as CsTicket)"
-              >
-                派遣
-              </el-button>
-              <el-button
-                v-if="canOperate(row as CsTicket)"
-                v-permission="'cs:ticket:transfer'"
-                link
-                type="primary"
-                :icon="Switch"
-                @click="openTransfer(row as CsTicket)"
-              >
-                转接
-              </el-button>
-              <el-button
-                v-if="canOperate(row as CsTicket)"
-                v-permission="'cs:ticket:close'"
-                link
-                type="warning"
-                :icon="CircleCheck"
-                @click="archive(row as CsTicket)"
-              >
-                申请完结
-              </el-button>
             </template>
           </el-table-column>
           <template #empty>
@@ -267,50 +158,27 @@ async function refreshTickets() {
       </div>
     </div>
 
-    <el-dialog v-model="transferVisible" title="转接工单" width="460px" destroy-on-close>
-      <el-alert type="info" :closable="false" show-icon title="仅可转接给同客服类型且空闲的坐席" class="transfer-tip" />
-      <el-select v-model="selectedAgentId" v-loading="transferLoading" placeholder="选择客服人员" style="width: 100%">
-        <el-option
-          v-for="agent in agents"
-          :key="agent.userId"
-          :label="`${agent.name} · ${agent.onlineStatus === 'IDLE' ? '空闲' : agent.onlineStatus === 'BUSY' ? '忙碌' : '离线'} · ${agent.activeCount}/${agent.capacity}`"
-          :value="agent.userId"
-          :disabled="agent.onlineStatus !== 'IDLE' || agent.activeCount >= agent.capacity || agent.userId === activeTicket?.assignedAgentId"
-        >
-          <div class="agent-option">
-            <span>{{ agent.name }} · {{ typeLabel(agent.serviceType) }}</span>
-            <span class="agent-load">
-              {{ agent.onlineStatus === 'IDLE' ? '空闲' : agent.onlineStatus === 'BUSY' ? '忙碌' : '离线' }}
-              · {{ agent.activeCount }}/{{ agent.capacity }}
-            </span>
-          </div>
-        </el-option>
-      </el-select>
-      <template #footer>
-        <el-button @click="transferVisible = false">取消</el-button>
-        <el-button type="primary" :disabled="!selectedAgentId" @click="confirmTransfer">确认转接</el-button>
-      </template>
-    </el-dialog>
-
     <el-drawer v-model="detailVisible" title="工单详情" size="500px">
       <div v-loading="detailLoading" class="ticket-detail">
         <template v-if="activeTicket">
           <h2>{{ activeTicket.title }}</h2>
           <div class="detail-tags">
-            <el-tag :type="statusType(activeTicket.status)" effect="plain">
-              {{ statusLabels[activeTicket.status] ?? activeTicket.status }}
-            </el-tag>
+            <el-tag type="info" effect="plain">已结束</el-tag>
             <el-tag effect="plain">{{ typeLabel(activeTicket.ticketType) }}</el-tag>
             <el-tag effect="plain" type="info">{{ activeTicket.ticketNo }}</el-tag>
           </div>
           <p class="ticket-content">{{ activeTicket.content }}</p>
           <div class="ticket-info">
             <span>门户用户：{{ activeTicket.portalUserName }}</span>
-            <span>接单客服：{{ activeTicket.assignedAgentName || '待派遣' }}</span>
-            <span>更新时间：{{ formatTime(activeTicket.updatedAt) }}</span>
-            <span v-if="activeTicket.rating">评价：{{ activeTicket.rating }} 分</span>
+            <span>参与客服：{{ activeTicket.agentNames.length ? activeTicket.agentNames.join('、') : '无人工客服参与' }}</span>
+            <span>结束时间：{{ formatTime(activeTicket.closedAt) }}</span>
+            <span>
+              评分：{{ effectiveRating(activeTicket) }} 分
+              <template v-if="activeTicket.rating == null">（用户未评价，默认 3 分）</template>
+            </span>
+            <span v-if="activeTicket.feedback">评价内容：{{ activeTicket.feedback }}</span>
           </div>
-          <el-divider content-position="left">流转记录</el-divider>
+          <el-divider content-position="left">对话记录</el-divider>
           <div v-for="message in detailMessages" :key="message.id" class="timeline-message">
             <strong>{{ message.senderName }}</strong>
             <span>{{ message.content }}</span>
@@ -345,20 +213,15 @@ async function refreshTickets() {
   font-size: 10px;
 }
 
-.transfer-tip {
-  margin-bottom: 14px;
+.rating-value {
+  margin-right: 6px;
+  color: #d49a16;
+  font-weight: 650;
 }
 
-.agent-option {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 20px;
-}
-
-.agent-load {
-  color: #7c8799;
-  font-size: 10px;
+.feedback-cell {
+  color: #4b5563;
+  font-size: 12px;
 }
 
 .ticket-detail h2 {

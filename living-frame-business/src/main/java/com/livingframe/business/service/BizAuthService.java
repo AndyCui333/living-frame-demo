@@ -51,7 +51,7 @@ public class BizAuthService {
         loginSecurityService.assertNotBlocked(username, UserType.BUSINESS, ip, userAgent);
         loginSecurityService.assertNotLocked(username, UserType.BUSINESS, ip, userAgent);
         try {
-            captchaService.validate(request.captchaId(), request.captchaCode());
+            captchaService.validate(request.captchaId(), request.captchaX());
         } catch (BusinessException ex) {
             loginSecurityService.logFailureOnly(username, UserType.BUSINESS, ip, userAgent, ex.getMessage(), null);
             throw ex;

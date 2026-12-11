@@ -5,7 +5,6 @@ import {
   Avatar,
   Briefcase,
   ChatDotRound,
-  Cpu,
   DataBoard,
   Document,
   FolderOpened,
@@ -47,7 +46,6 @@ const iconMap: Record<string, Component> = {
   'business:statistics:list': DataBoard,
   'ai': MagicStick,
   'ai:chat': ChatDotRound,
-  'ai:agent': Cpu,
   'ai:config': Setting,
   'customer-service': Headset,
   'cs:chat:list': ChatDotRound,
@@ -67,7 +65,6 @@ function iconFor(item: MenuNode): Component {
   if (item.path?.includes('/role')) return Avatar
   if (item.path?.includes('/permission')) return Key
   if (item.path?.includes('/chat')) return ChatDotRound
-  if (item.path?.includes('/agent')) return Cpu
   if (item.path?.includes('/ai')) return MagicStick
   if (item.path?.includes('/business')) return Briefcase
   if (item.path?.includes('/system')) return Setting

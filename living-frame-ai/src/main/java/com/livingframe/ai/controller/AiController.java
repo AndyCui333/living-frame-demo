@@ -1,7 +1,5 @@
 package com.livingframe.ai.controller;
 
-import com.livingframe.ai.dto.AgentRequest;
-import com.livingframe.ai.dto.AgentResponse;
 import com.livingframe.ai.dto.AiConversationDetail;
 import com.livingframe.ai.dto.AiConversationView;
 import com.livingframe.ai.dto.AiStatusResponse;
@@ -9,7 +7,6 @@ import com.livingframe.ai.dto.AiUserConfigRequest;
 import com.livingframe.ai.dto.AiUserConfigView;
 import com.livingframe.ai.dto.ChatRequest;
 import com.livingframe.ai.dto.ChatResponse;
-import com.livingframe.ai.service.AiAgentService;
 import com.livingframe.ai.service.AiChatService;
 import com.livingframe.ai.service.AiConversationService;
 import com.livingframe.ai.service.AiUserConfigService;
@@ -35,32 +32,31 @@ import java.util.List;
 public class AiController {
 
     private final AiChatService aiChatService;
-    private final AiAgentService aiAgentService;
     private final AiUserConfigService userConfigService;
     private final AiConversationService conversationService;
 
     @GetMapping("/status")
-    @PreAuthorize("@ss.hasAnyPermi('ai:chat','ai:agent')")
+    @PreAuthorize("@ss.hasPermi('ai:chat')")
     public R<AiStatusResponse> status() {
         return R.ok(userConfigService.status());
     }
 
     @GetMapping("/configs")
-    @PreAuthorize("@ss.hasAnyPermi('ai:chat','ai:agent')")
+    @PreAuthorize("@ss.hasPermi('ai:chat')")
     public R<List<AiUserConfigView>> configs() {
         return R.ok(userConfigService.listCurrent());
     }
 
     @PostMapping("/configs")
     @OperationLog("新增个人 AI 模型配置")
-    @PreAuthorize("@ss.hasAnyPermi('ai:chat','ai:agent')")
+    @PreAuthorize("@ss.hasPermi('ai:chat')")
     public R<Long> createConfig(@Valid @RequestBody AiUserConfigRequest request) {
         return R.ok(userConfigService.create(request));
     }
 
     @PutMapping("/configs/{id}")
     @OperationLog("编辑个人 AI 模型配置")
-    @PreAuthorize("@ss.hasAnyPermi('ai:chat','ai:agent')")
+    @PreAuthorize("@ss.hasPermi('ai:chat')")
     public R<Void> updateConfig(@PathVariable Long id, @Valid @RequestBody AiUserConfigRequest request) {
         userConfigService.update(id, request);
         return R.ok();
@@ -68,7 +64,7 @@ public class AiController {
 
     @DeleteMapping("/configs/{id}")
     @OperationLog("删除个人 AI 模型配置")
-    @PreAuthorize("@ss.hasAnyPermi('ai:chat','ai:agent')")
+    @PreAuthorize("@ss.hasPermi('ai:chat')")
     public R<Void> deleteConfig(@PathVariable Long id) {
         userConfigService.delete(id);
         return R.ok();
@@ -76,7 +72,7 @@ public class AiController {
 
     @PutMapping("/configs/{id}/default")
     @OperationLog("切换默认 AI 模型")
-    @PreAuthorize("@ss.hasAnyPermi('ai:chat','ai:agent')")
+    @PreAuthorize("@ss.hasPermi('ai:chat')")
     public R<Void> setDefaultConfig(@PathVariable Long id) {
         userConfigService.setDefault(id);
         return R.ok();
@@ -106,11 +102,5 @@ public class AiController {
     public R<Void> deleteConversation(@PathVariable Long id) {
         conversationService.delete(id);
         return R.ok();
-    }
-
-    @PostMapping("/agent")
-    @PreAuthorize("@ss.hasPermi('ai:agent')")
-    public R<AgentResponse> agent(@Valid @RequestBody AgentRequest request) {
-        return R.ok(aiAgentService.run(request));
     }
 }

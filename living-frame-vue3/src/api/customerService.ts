@@ -41,8 +41,11 @@ function mapTicket(ticket: RawCsTicket): CsTicket {
   }
 }
 
-export function getCsTickets(type?: string): Promise<CsTicket[]> {
-  return http.get<RawCsTicket[]>('/cs/tickets', { params: type ? { type } : undefined })
+export function getCsTickets(scope?: string, type?: string): Promise<CsTicket[]> {
+  const params: Record<string, string> = {}
+  if (scope) params.scope = scope
+  if (type) params.type = type
+  return http.get<RawCsTicket[]>('/cs/tickets', { params: Object.keys(params).length ? params : undefined })
     .then((items) => items.map(mapTicket))
 }
 
@@ -72,10 +75,6 @@ export function replyCsTicket(id: string, content: string): Promise<CsMessage> {
 
 export function transferCsTicket(id: string, targetAgentId: string): Promise<void> {
   return http.post<void>(`/cs/tickets/${id}/transfer`, { targetAgentId })
-}
-
-export function archiveCsTicket(id: string): Promise<void> {
-  return http.post<void>(`/cs/tickets/${id}/archive`)
 }
 
 export function dispatchCsTicket(id: string): Promise<void> {

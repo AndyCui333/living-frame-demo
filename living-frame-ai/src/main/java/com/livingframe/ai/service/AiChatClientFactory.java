@@ -9,10 +9,13 @@ import org.springframework.ai.openai.OpenAiChatModel;
 import org.springframework.ai.openai.OpenAiChatOptions;
 import org.springframework.ai.openai.api.OpenAiApi;
 import org.springframework.http.MediaType;
+import org.springframework.http.client.JdkClientHttpRequestFactory;
 import org.springframework.http.converter.json.MappingJackson2HttpMessageConverter;
 import org.springframework.stereotype.Component;
 import org.springframework.web.client.RestClient;
 
+import java.net.http.HttpClient;
+import java.time.Duration;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -27,7 +30,12 @@ public class AiChatClientFactory {
     public ChatClient create(AiResolvedConfig config, String systemPrompt) {
         String baseUrl = normalizeBaseUrl(config.baseUrl());
         log.info("创建 AI 客户端: provider={}, model={}, baseUrl={}", config.provider(), config.model(), baseUrl);
+        // 本地 CPU 推理模型生成速度可能低至个位数 tokens/s，完整回复需数分钟
+        JdkClientHttpRequestFactory requestFactory = new JdkClientHttpRequestFactory(
+                HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(10)).build());
+        requestFactory.setReadTimeout(Duration.ofMinutes(5));
         RestClient.Builder restClientBuilder = RestClient.builder()
+                .requestFactory(requestFactory)
                 .messageConverters(converters -> {
                     // 百灵等部分 OpenAI 兼容网关的 JSON 响应会错误地标记为 text/plain。
                     // 注册一个同时接受 application/json 和 text/plain 的 Jackson 转换器。

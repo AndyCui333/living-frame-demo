@@ -5,7 +5,6 @@ import com.livingframe.business.dto.CsMessageView;
 import com.livingframe.business.dto.CsTicketDetail;
 import com.livingframe.business.dto.CsTicketFeedbackRequest;
 import com.livingframe.business.dto.CsTicketMessageRequest;
-import com.livingframe.business.dto.CsTicketSaveRequest;
 import com.livingframe.business.dto.CsTicketView;
 import com.livingframe.business.service.CsTicketService;
 import com.livingframe.common.api.R;
@@ -13,11 +12,9 @@ import com.livingframe.common.context.LoginUserContext;
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
 import org.springframework.security.access.prepost.PreAuthorize;
-import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
-import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
@@ -37,6 +34,12 @@ public class BizCsTicketController {
         return R.ok(ticketService.listPortalTickets(currentUserId()));
     }
 
+    @GetMapping("/conversations")
+    @PreAuthorize("@ss.hasRole('BIZ_USER')")
+    public R<List<CsTicketDetail>> conversations() {
+        return R.ok(ticketService.listPortalConversations(currentUserId()));
+    }
+
     @PostMapping("/chat")
     @PreAuthorize("@ss.hasRole('BIZ_USER')")
     public R<CsTicketDetail> chat(@Valid @RequestBody CsChatRequest request) {
@@ -44,30 +47,10 @@ public class BizCsTicketController {
                 currentUserId(), request.ticketId(), request.content(), request.ticketType()));
     }
 
-    @PostMapping("/drafts")
+    @PostMapping("/ai-chat")
     @PreAuthorize("@ss.hasRole('BIZ_USER')")
-    public R<Long> createDraft(@Valid @RequestBody CsTicketSaveRequest request) {
-        return R.ok(ticketService.createDraft(currentUserId(), request));
-    }
-
-    @PutMapping("/{id}")
-    @PreAuthorize("@ss.hasRole('BIZ_USER')")
-    public R<Void> updateDraft(@PathVariable Long id, @Valid @RequestBody CsTicketSaveRequest request) {
-        ticketService.updateDraft(currentUserId(), id, request);
-        return R.ok();
-    }
-
-    @DeleteMapping("/{id}")
-    @PreAuthorize("@ss.hasRole('BIZ_USER')")
-    public R<Void> deleteDraft(@PathVariable Long id) {
-        ticketService.deleteDraft(currentUserId(), id);
-        return R.ok();
-    }
-
-    @PostMapping("/{id}/submit")
-    @PreAuthorize("@ss.hasRole('BIZ_USER')")
-    public R<CsTicketDetail> submit(@PathVariable Long id) {
-        return R.ok(ticketService.submit(currentUserId(), id));
+    public R<CsTicketDetail> aiChat(@Valid @RequestBody CsChatRequest request) {
+        return R.ok(ticketService.aiChat(currentUserId(), request.ticketId(), request.content()));
     }
 
     @GetMapping("/{id}")
@@ -97,17 +80,10 @@ public class BizCsTicketController {
         return R.ok(ticketService.portalMessage(currentUserId(), id, request.content()));
     }
 
-    @PostMapping("/{id}/confirm-complete")
+    @PostMapping("/{id}/close")
     @PreAuthorize("@ss.hasRole('BIZ_USER')")
-    public R<Void> confirmComplete(@PathVariable Long id) {
-        ticketService.confirmComplete(currentUserId(), id);
-        return R.ok();
-    }
-
-    @PostMapping("/{id}/reject-complete")
-    @PreAuthorize("@ss.hasRole('BIZ_USER')")
-    public R<Void> rejectComplete(@PathVariable Long id) {
-        ticketService.rejectComplete(currentUserId(), id);
+    public R<Void> close(@PathVariable Long id) {
+        ticketService.closeByPortal(currentUserId(), id);
         return R.ok();
     }
 

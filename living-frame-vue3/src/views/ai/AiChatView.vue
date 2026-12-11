@@ -2,8 +2,17 @@
 import { onMounted, nextTick, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox, type InputInstance } from 'element-plus'
-import { ChatDotRound, Clock, CopyDocument, Delete, MagicStick, Plus, Promotion, Setting, User } from '@element-plus/icons-vue'
+import { ChatDotRound, Clock, CopyDocument, Delete, Download, MagicStick, Plus, Promotion, Setting, User } from '@element-plus/icons-vue'
 import { chat, deleteConversation, getAiStatus, getConversationDetail, getConversations } from '@/api/ai'
+import MarkdownRenderer from '@/components/MarkdownRenderer.vue'
+import {
+  deriveExportName,
+  detectRequestedFormat,
+  exportMarkdownTablesToXlsx,
+  exportMarkdownToDocx,
+  extractExportDirective,
+  type ExportFileInfo,
+} from '@/utils/fileExport'
 import type { AiConversation, AiStatus } from '@/types/api'
 
 interface ChatMessage {
@@ -13,6 +22,7 @@ interface ChatMessage {
   time: string
   error?: boolean
   memoryCount?: number
+  exportFile?: ExportFileInfo
 }
 
 const router = useRouter()
@@ -32,7 +42,7 @@ const suggestions = [
   '介绍一下当前系统的用户体系',
   '如何给一个用户分配角色？',
   '帮我设计一个业务用户管理流程',
-  'AI Agent 可以调用哪些工具？',
+  'AI 对话可以调用哪些工具？',
 ]
 
 function nowTime(): string {
@@ -67,12 +77,27 @@ async function openConversation(id: string) {
   try {
     const detail = await getConversationDetail(id)
     conversationId.value = detail.id
-    messages.value = detail.messages.map((message) => ({
-      id: message.id,
-      role: message.role,
-      content: message.content,
-      time: formatServerTime(message.createdAt),
-    }))
+    let previousUserText = ''
+    messages.value = detail.messages.map((message) => {
+      const { file, cleanContent } = extractExportDirective(message.content)
+      let exportFile = file
+      if (!exportFile && message.role === 'assistant') {
+        const requested = detectRequestedFormat(previousUserText)
+        if (requested) {
+          exportFile = { type: requested, name: deriveExportName(cleanContent) }
+        }
+      }
+      if (message.role === 'user') {
+        previousUserText = cleanContent
+      }
+      return {
+        id: message.id,
+        role: message.role,
+        content: cleanContent,
+        time: formatServerTime(message.createdAt),
+        exportFile,
+      }
+    })
     historyVisible.value = false
     await scrollToBottom()
   } finally {
@@ -117,12 +142,21 @@ async function send() {
   try {
     const result = await chat({ message: text, conversationId: conversationId.value })
     conversationId.value = result.conversationId
+    const { file, cleanContent } = extractExportDirective(result.reply)
+    let exportFile = file
+    if (!exportFile) {
+      const requested = detectRequestedFormat(text)
+      if (requested) {
+        exportFile = { type: requested, name: deriveExportName(cleanContent) }
+      }
+    }
     messages.value.push({
       id: `local-${++localMessageId}`,
       role: 'assistant',
-      content: result.reply,
+      content: cleanContent,
       time: nowTime(),
       memoryCount: result.memoryCount,
+      exportFile,
     })
     await loadConversations()
   } catch {
@@ -167,6 +201,26 @@ async function copyMessage(content: string) {
     ElMessage.success('已复制')
   } catch {
     ElMessage.warning('当前浏览器不支持复制')
+  }
+}
+
+async function downloadExport(message: ChatMessage) {
+  if (!message.exportFile) {
+    return
+  }
+  try {
+    if (message.exportFile.type === 'word') {
+      await exportMarkdownToDocx(message.content, message.exportFile.name)
+    } else {
+      await exportMarkdownTablesToXlsx(message.content, message.exportFile.name)
+    }
+    ElMessage.success('文件已开始下载')
+  } catch (error) {
+    if (error instanceof Error && error.message === 'NO_TABLE') {
+      ElMessage.warning('这条回复里没有表格数据，可以让 AI 用表格重新整理后再导出')
+    } else {
+      ElMessage.error('文件导出失败，请稍后重试')
+    }
   }
 }
 
@@ -236,7 +290,32 @@ onMounted(async () => {
           </div>
           <div class="message-body">
             <div class="message-bubble" :class="{ error: message.error }">
-              <span class="message-text">{{ message.content }}</span>
+              <MarkdownRenderer
+                v-if="message.role === 'assistant' && !message.error"
+                :content="message.content"
+              />
+              <span v-else class="message-text">{{ message.content }}</span>
+              <div
+                v-if="message.role === 'assistant' && !message.error && message.exportFile"
+                class="file-card"
+                role="button"
+                tabindex="0"
+                @click="downloadExport(message)"
+                @keydown.enter="downloadExport(message)"
+              >
+                <span class="file-icon" :class="message.exportFile.type">
+                  {{ message.exportFile.type === 'word' ? 'W' : 'X' }}
+                </span>
+                <span class="file-meta">
+                  <span class="file-name">
+                    {{ message.exportFile.name }}.{{ message.exportFile.type === 'word' ? 'docx' : 'xlsx' }}
+                  </span>
+                  <span class="file-sub">
+                    {{ message.exportFile.type === 'word' ? 'Word 文档' : 'Excel 表格' }} · 点击下载
+                  </span>
+                </span>
+                <span class="file-download"><el-icon :size="18"><Download /></el-icon></span>
+              </div>
             </div>
             <div class="message-meta">
               <span>{{ message.time }}</span>
@@ -592,6 +671,93 @@ onMounted(async () => {
 
 .copy-btn:hover {
   color: #4f6bfb;
+}
+
+.file-card {
+  display: flex;
+  align-items: center;
+  gap: 13px;
+  width: 100%;
+  margin-top: 14px;
+  padding: 12px 14px 12px 12px;
+  border: 1px solid #e6e9f2;
+  border-radius: 14px;
+  background: linear-gradient(180deg, #ffffff 0%, #fbfcff 100%);
+  box-shadow: 0 1px 2px rgba(16, 24, 40, 0.04), 0 6px 18px rgba(31, 45, 90, 0.07);
+  cursor: pointer;
+  transition: border-color 0.18s ease, box-shadow 0.18s ease, transform 0.18s ease;
+}
+
+.file-card:hover {
+  border-color: #c7d2fe;
+  box-shadow: 0 2px 4px rgba(16, 24, 40, 0.04), 0 10px 24px rgba(79, 107, 251, 0.14);
+  transform: translateY(-1px);
+}
+
+.file-card:focus-visible {
+  outline: 2px solid #c7d2fe;
+  outline-offset: 2px;
+}
+
+.file-icon {
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  flex: 0 0 44px;
+  border-radius: 12px;
+  color: #ffffff;
+  font-size: 16px;
+  font-weight: 700;
+  letter-spacing: 0.5px;
+  box-shadow: inset 0 -2px 5px rgba(0, 0, 0, 0.15);
+}
+
+.file-icon.word {
+  background: linear-gradient(160deg, #3a6ac2 0%, #24487f 100%);
+}
+
+.file-icon.excel {
+  background: linear-gradient(160deg, #2f9d63 0%, #17643c 100%);
+}
+
+.file-meta {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+
+.file-name {
+  overflow: hidden;
+  color: #1f2937;
+  font-size: 13.5px;
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.file-sub {
+  color: #98a2b3;
+  font-size: 11px;
+}
+
+.file-download {
+  display: grid;
+  place-items: center;
+  width: 34px;
+  height: 34px;
+  flex: 0 0 34px;
+  border-radius: 50%;
+  color: #4f6bfb;
+  background: #eef2ff;
+  transition: background 0.18s ease, color 0.18s ease;
+}
+
+.file-card:hover .file-download {
+  background: #4f6bfb;
+  color: #ffffff;
 }
 
 .typing {

@@ -24,7 +24,7 @@ export interface LoginPayload {
   username: string
   password: string
   captchaId: string
-  captchaCode: string
+  captchaX: number
 }
 
 export interface LoginResult {
@@ -39,8 +39,19 @@ export interface LoginResult {
 
 export interface CaptchaResult {
   captchaId: string
-  image: string
+  width: number
+  height: number
+  background: string
+  piece: string
+  pieceY: number
+  pieceWidth: number
+  pieceHeight: number
   expiresIn?: number
+}
+
+export interface CaptchaVerifyPayload {
+  captchaId: string
+  x: number
 }
 
 export interface MeInfo {
@@ -306,10 +317,11 @@ export interface CsTicket {
   title: string
   content: string
   ticketType: 'CHAT' | 'TECH'
-  status: 'DRAFT' | 'PENDING' | 'ASSIGNED' | 'PROCESSING' | 'WAIT_CONFIRM' | 'ARCHIVED'
+  status: 'AI_SERVING' | 'PENDING' | 'ASSIGNED' | 'PROCESSING' | 'WAIT_CONFIRM' | 'ARCHIVED'
   portalUserName: string
   assignedAgentId?: string | null
   assignedAgentName?: string
+  agentNames: string[]
   unread: boolean
   rating?: number | null
   feedback?: string | null
@@ -318,11 +330,12 @@ export interface CsTicket {
   closedAt?: string | null
   createdAt: string
   updatedAt: string
+  queueAhead?: number | null
 }
 
 export interface CsMessage {
   id: string
-  senderType: 'PORTAL' | 'AGENT' | 'SYSTEM'
+  senderType: 'PORTAL' | 'AI' | 'AGENT' | 'SYSTEM'
   senderName: string
   content: string
   createdAt: string
@@ -349,10 +362,6 @@ export interface CsRanking {
   processedCount: number
   averageRating: number
   ratingCount: number
-}
-
-export interface AgentResult {
-  reply: string
 }
 
 export interface LoginLogRecord {

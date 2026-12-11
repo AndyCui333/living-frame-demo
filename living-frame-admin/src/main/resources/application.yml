@@ -32,7 +32,7 @@ sa-token:
   token-name: Authorization
   token-prefix: Bearer
   timeout: 604800
-  active-timeout: 1800
+  active-timeout: 10800
   is-concurrent: true
   is-share: false
   token-style: uuid
@@ -63,6 +63,17 @@ management:
 app:
   security:
     captcha-enabled: true
+  cs:
+    idle-close-minutes: ${CS_IDLE_CLOSE_MINUTES:5}
+    ai:
+      base-url: ${CS_AI_BASE_URL:http://192.168.28.172:8080}
+      api-key: ${CS_AI_API_KEY:local-llm-8f3k2d}
+      model: ${CS_AI_MODEL:}
+      max-tokens: 500
+      timeout-seconds: 180
+      history-limit: 10
+      escalate-threshold: 2
+      human-keywords: 人工,真人
   ai:
     memory:
       enabled: true

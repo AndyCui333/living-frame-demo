@@ -9,7 +9,6 @@ import {
   DataBoard,
   Headset,
   Key,
-  MagicStick,
   Refresh,
   Tickets,
   Trophy,
@@ -94,9 +93,6 @@ const quickLinks = computed(() => {
   }
   if (auth.hasPermission('ai:chat')) {
     links.push({ title: 'AI 对话', desc: '和 DeepSeek 助手对话', path: '/ai/chat', icon: ChatDotRound, color: '#10b981' })
-  }
-  if (auth.hasPermission('ai:agent')) {
-    links.push({ title: 'AI Agent', desc: '让模型调用系统工具', path: '/ai/agent', icon: MagicStick, color: '#f59e0b' })
   }
   if (auth.hasPermission('cs:chat:list')) {
     links.push({ title: '客服聊天', desc: '处理门户用户实时会话', path: '/customer-service/chat', icon: Headset, color: '#0ea5e9' })

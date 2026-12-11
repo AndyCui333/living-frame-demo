@@ -56,7 +56,7 @@ public class AuthService {
         loginSecurityService.assertNotBlocked(username, UserType.ADMIN, ip, userAgent);
         loginSecurityService.assertNotLocked(username, UserType.ADMIN, ip, userAgent);
         try {
-            captchaService.validate(request.captchaId(), request.captchaCode());
+            captchaService.validate(request.captchaId(), request.captchaX());
         } catch (BusinessException ex) {
             loginSecurityService.logFailureOnly(username, UserType.ADMIN, ip, userAgent, ex.getMessage(), null);
             throw ex;

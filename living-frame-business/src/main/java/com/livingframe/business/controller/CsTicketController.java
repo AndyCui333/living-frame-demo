@@ -31,8 +31,9 @@ public class CsTicketController {
 
     @GetMapping
     @PreAuthorize("@ss.hasAnyPermi('cs:chat:list','cs:ticket:list')")
-    public R<List<CsTicketView>> list(@RequestParam(required = false) String type) {
-        return R.ok(ticketService.listAgentTickets(currentUserId(), type));
+    public R<List<CsTicketView>> list(@RequestParam(required = false) String type,
+                                       @RequestParam(required = false) String scope) {
+        return R.ok(ticketService.listAgentTickets(currentUserId(), type, scope));
     }
 
     @GetMapping("/{id}")
@@ -75,14 +76,6 @@ public class CsTicketController {
     @PreAuthorize("@ss.hasPermi('cs:ticket:transfer')")
     public R<Void> transfer(@PathVariable Long id, @Valid @RequestBody CsTicketTransferRequest request) {
         ticketService.transfer(currentUserId(), id, request.targetAgentId());
-        return R.ok();
-    }
-
-    @PostMapping("/{id}/archive")
-    @OperationLog("申请完结客服工单")
-    @PreAuthorize("@ss.hasPermi('cs:ticket:close')")
-    public R<Void> archive(@PathVariable Long id) {
-        ticketService.requestComplete(currentUserId(), id);
         return R.ok();
     }
 

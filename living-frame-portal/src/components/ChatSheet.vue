@@ -3,50 +3,78 @@ import { computed, nextTick, onUnmounted, ref, watch } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { portalApi } from '../api'
 import { chatState } from '../chatState'
-import { loadDrafts, removeDraft, saveDraft } from '../drafts'
-import { session } from '../session'
 
-const type = ref('CHAT')
-const tickets = ref([])
-const current = ref(null)
-const messages = ref([])
+const conversations = ref<any[]>([])
 const input = ref('')
 const loading = ref(false)
 const sending = ref(false)
-const historyVisible = ref(false)
-const messagesEl = ref(null)
-const feedbackRating = ref(0)
-const feedbackText = ref('')
-const feedbackSending = ref(false)
-const drafts = ref([])
-const activeDraftId = ref('')
-let polling = null
+/** 已发出但还在等待服务端回复的消息，先本地展示为已发送。 */
+const pending = ref<{ content: string; ticketId: string | null; at: string } | null>(null)
+const closing = ref(false)
+const messagesEl = ref<HTMLElement | null>(null)
+const dismissed = ref<string[]>([])
+const rating = ref(0)
+const ratingText = ref('')
+const ratingSending = ref(false)
+const markedCount: Record<string, number> = {}
+let polling: number | null = null
 
 const isOpen = computed(() => chatState.open)
-const title = computed(() => (type.value === 'TECH' ? '技术客服' : '在线客服'))
-const displayTitle = computed(() => (historyVisible.value ? '我的工单' : title.value))
-const statusText = computed(() => {
-  if (historyVisible.value) return '查看全部工单记录'
-  if (!current.value) return '新建对话'
-  return statusLabels[current.value.status] || current.value.status
+/** 未结束的会话最多一个，由后端复用。 */
+const active = computed(() => conversations.value.find((item) => item.ticket.status !== 'ARCHIVED') ?? null)
+const queueText = computed(() => {
+  const ticket = active.value?.ticket
+  if (!ticket || ticket.status !== 'PENDING') return ''
+  return ticket.queueAhead
+    ? `正在排队，前面还有 ${ticket.queueAhead} 人，客服空出名额后自动为你接入。`
+    : '正在排队，客服空出名额后自动为你接入。'
 })
-const canRate = computed(() => current.value?.status === 'ARCHIVED' && !current.value?.rating)
+const ratingTarget = computed(() => {
+  const pending = conversations.value.filter(
+    (item) => item.ticket.status === 'ARCHIVED'
+      && item.ticket.rating == null
+      && !dismissed.value.includes(String(item.ticket.id)),
+  )
+  return pending.length ? pending[pending.length - 1] : null
+})
+const ratingAgents = computed<string[]>(() => ratingTarget.value?.ticket.agentNames ?? [])
+/** 服务端数据 + 本地已发送待回复的消息，保证消息发出后立刻出现在对话里。 */
+const displayConversations = computed<any[]>(() => {
+  if (!pending.value) return conversations.value
+  const item = pending.value
+  const bubble = {
+    id: `pending-${item.at}`,
+    senderType: 'PORTAL',
+    senderName: '我',
+    content: item.content,
+    createdAt: item.at,
+  }
+  const target = conversations.value.find((conversation) => conversation.ticket.id === item.ticketId)
+  if (target) {
+    return conversations.value.map((conversation) => (
+      conversation === target
+        ? { ...conversation, messages: [...conversation.messages, bubble] }
+        : conversation
+    ))
+  }
+  return [
+    ...conversations.value,
+    {
+      ticket: { id: `pending-${item.at}`, ticketNo: '', status: 'AI_SERVING', createdAt: item.at, rating: null },
+      messages: [bubble],
+    },
+  ]
+})
 
-const statusLabels = {
-  DRAFT: '草稿',
-  PENDING: '等待接单',
+const statusLabels: Record<string, string> = {
+  AI_SERVING: '智能客服接待中',
+  PENDING: '排队等待人工',
   ASSIGNED: '已接单',
   PROCESSING: '沟通中',
-  WAIT_CONFIRM: '待确认完结',
   ARCHIVED: '已结束',
 }
 
-const typeLabels = {
-  CHAT: '在线客服',
-  TECH: '技术客服',
-}
-
-function formatTime(value) {
+function formatTime(value?: string | null) {
   if (!value) return ''
   const date = new Date(value.replace(' ', 'T'))
   if (Number.isNaN(date.getTime())) return value
@@ -58,8 +86,10 @@ function formatTime(value) {
   }).format(date)
 }
 
-function isUnfinished(ticket) {
-  return ticket.status !== 'ARCHIVED' && ticket.status !== 'DRAFT'
+function isNearBottom() {
+  const el = messagesEl.value
+  if (!el) return true
+  return el.scrollHeight - el.scrollTop - el.clientHeight < 90
 }
 
 async function scrollToBottom() {
@@ -69,44 +99,41 @@ async function scrollToBottom() {
   }
 }
 
-async function loadTickets() {
-  tickets.value = await portalApi.tickets()
-  return tickets.value
+async function scrollToConversation(ticketId: string) {
+  await nextTick()
+  document.getElementById(`conversation-${ticketId}`)?.scrollIntoView({ block: 'start' })
 }
 
-async function loadDetail(ticketId) {
-  const detail = await portalApi.ticketDetail(ticketId)
-  current.value = detail.ticket
-  type.value = detail.ticket.ticketType
-  messages.value = detail.messages
-  feedbackRating.value = detail.ticket.rating || 0
-  feedbackText.value = detail.ticket.feedback || ''
-  await portalApi.markTicketRead(ticketId).catch(() => undefined)
-  window.dispatchEvent(new Event('notifications-updated'))
-  await scrollToBottom()
+async function loadConversations(keepScroll = false) {
+  const stick = keepScroll ? isNearBottom() : false
+  conversations.value = await portalApi.conversations()
+  const current = active.value
+  if (current) {
+    const id = String(current.ticket.id)
+    if (markedCount[id] !== current.messages.length) {
+      markedCount[id] = current.messages.length
+      await portalApi.markTicketRead(current.ticket.id).catch(() => undefined)
+      window.dispatchEvent(new Event('notifications-updated'))
+    }
+  }
+  if (stick) {
+    await scrollToBottom()
+  }
 }
 
 async function boot() {
   loading.value = true
-  historyVisible.value = chatState.showHistory
-  type.value = chatState.initialType || 'CHAT'
-  current.value = null
-  messages.value = []
-  drafts.value = loadDrafts(session.user?.id)
-  activeDraftId.value = ''
+  input.value = ''
+  rating.value = 0
+  ratingText.value = ''
   try {
-    const list = await loadTickets()
     const targetTicketId = chatState.targetTicketId
     chatState.targetTicketId = null
-    if (!historyVisible.value && targetTicketId) {
-      await loadDetail(targetTicketId)
-    } else if (!historyVisible.value) {
-      const active = list
-        .filter((ticket) => isUnfinished(ticket))
-        .sort((a, b) => String(b.updatedAt).localeCompare(String(a.updatedAt)))[0]
-      if (active) {
-        await loadDetail(active.id)
-      }
+    await loadConversations()
+    if (targetTicketId) {
+      await scrollToConversation(String(targetTicketId))
+    } else {
+      await scrollToBottom()
     }
   } finally {
     loading.value = false
@@ -116,26 +143,26 @@ async function boot() {
 
 function startPolling() {
   stopPolling()
-  polling = setInterval(async () => {
-    if (!chatState.open || historyVisible.value || !current.value || sending.value) return
-    if (!['PENDING', 'ASSIGNED', 'PROCESSING', 'WAIT_CONFIRM'].includes(current.value.status)) return
+  polling = window.setInterval(async () => {
+    if (!chatState.open || sending.value || closing.value || ratingSending.value) return
+    if (!active.value && !ratingTarget.value) return
     try {
-      await loadDetail(current.value.id)
+      await loadConversations(true)
     } catch {
       // 轮询失败不打扰用户，下一轮重试
     }
-  }, 4500)
+  }, 4000)
 }
 
 function stopPolling() {
   if (polling) {
-    clearInterval(polling)
+    window.clearInterval(polling)
     polling = null
   }
 }
 
 function close() {
-  const ticketId = current.value?.id
+  const ticketId = active.value?.ticket.id
   chatState.open = false
   stopPolling()
   if (ticketId) {
@@ -143,163 +170,85 @@ function close() {
   }
 }
 
-function chooseType(nextType) {
-  if (type.value === nextType && !current.value) return
-  type.value = nextType
-  current.value = null
-  messages.value = []
-  historyVisible.value = false
-  feedbackRating.value = 0
-  feedbackText.value = ''
-}
-
-function newConversation() {
-  type.value = 'CHAT'
-  current.value = null
-  messages.value = []
-  input.value = ''
-  activeDraftId.value = ''
-  feedbackRating.value = 0
-  feedbackText.value = ''
-}
-
-function saveCurrentDraft(showMessage = true) {
-  const content = input.value.trim()
-  if (!content) {
-    if (showMessage) ElMessage.warning('请先输入内容再保存草稿')
-    return
-  }
-  try {
-    const draft = saveDraft(session.user?.id, {
-      id: activeDraftId.value || undefined,
-      title: content.slice(0, 36),
-      content,
-      ticketType: type.value,
-    })
-    activeDraftId.value = draft.id
-    drafts.value = loadDrafts(session.user?.id)
-    if (showMessage) ElMessage.success('草稿已保存到当前登录会话')
-  } catch (error: any) {
-    ElMessage.error(error.message || '草稿保存失败')
-  }
-}
-
-function useDraft(draft) {
-  input.value = draft.content
-  type.value = draft.ticketType === 'TECH' ? 'TECH' : 'CHAT'
-  current.value = null
-  messages.value = []
-  activeDraftId.value = draft.id
-  historyVisible.value = false
-  feedbackRating.value = 0
-  feedbackText.value = ''
-}
-
-function deleteDraft(draft) {
-  drafts.value = removeDraft(session.user?.id, draft.id)
-  if (activeDraftId.value === draft.id) {
-    activeDraftId.value = ''
-  }
-}
-
-async function openHistory() {
-  historyVisible.value = true
-  loading.value = true
-  try {
-    await loadTickets()
-  } finally {
-    loading.value = false
-  }
-}
-
-async function chooseTicket(ticket) {
-  historyVisible.value = false
-  loading.value = true
-  try {
-    await loadDetail(ticket.id)
-  } finally {
-    loading.value = false
-  }
-}
-
 async function send() {
   const content = input.value.trim()
   if (!content || sending.value) return
   sending.value = true
+  pending.value = {
+    content,
+    ticketId: active.value?.ticket.id ?? null,
+    at: new Date().toISOString(),
+  }
+  input.value = ''
+  await scrollToBottom()
   try {
-    const detail = await portalApi.chat({
-      ticketId: current.value?.id || null,
+    await portalApi.aiChat({
+      ticketId: pending.value.ticketId,
       content,
-      ticketType: type.value,
     })
-    current.value = detail.ticket
-    type.value = detail.ticket.ticketType
-    messages.value = detail.messages
-    input.value = ''
-    if (activeDraftId.value) {
-      drafts.value = removeDraft(session.user?.id, activeDraftId.value)
-      activeDraftId.value = ''
-    }
-    await loadTickets()
+    pending.value = null
+    await loadConversations()
     await scrollToBottom()
   } catch (error: any) {
+    pending.value = null
+    input.value = content
     ElMessage.error(error.message || '发送失败')
   } finally {
     sending.value = false
   }
 }
 
-function onKeydown(event) {
+function onKeydown(event: KeyboardEvent) {
   if (event.key === 'Enter' && !event.shiftKey) {
     event.preventDefault()
     send()
   }
 }
 
-async function submitFeedback() {
-  if (!current.value || !feedbackRating.value || feedbackSending.value) return
-  feedbackSending.value = true
+async function endConversation() {
+  const ticketId = active.value?.ticket.id
+  if (!ticketId || closing.value) return
   try {
-    await portalApi.feedback(current.value.id, {
-      rating: feedbackRating.value,
-      feedback: feedbackText.value.trim(),
-    })
-    current.value = { ...current.value, rating: feedbackRating.value, feedback: feedbackText.value.trim() }
-  } catch (error: any) {
-    ElMessage.error(error.message || '评价失败')
-  } finally {
-    feedbackSending.value = false
-  }
-}
-
-async function confirmCompletion() {
-  if (!current.value) return
-  try {
-    await ElMessageBox.confirm('确认服务已经完成？确认后本次工单将结束，并进入评价。', '确认完结', {
+    await ElMessageBox.confirm('结束后本次对话将归档，无法继续发送消息。', '结束对话', {
       type: 'warning',
-      confirmButtonText: '确认',
+      confirmButtonText: '结束对话',
       cancelButtonText: '取消',
     })
   } catch {
     return
   }
+  closing.value = true
   try {
-    await portalApi.confirmComplete(current.value.id)
-    await loadDetail(current.value.id)
-    await loadTickets()
+    await portalApi.closeTicket(ticketId)
+    await loadConversations()
   } catch (error: any) {
-    ElMessage.error(error.message || '确认完结失败')
+    ElMessage.error(error.message || '结束对话失败')
+  } finally {
+    closing.value = false
   }
 }
 
-async function rejectCompletion() {
-  if (!current.value) return
+function dismissRating() {
+  if (!ratingTarget.value) return
+  dismissed.value = [...dismissed.value, String(ratingTarget.value.ticket.id)]
+  rating.value = 0
+  ratingText.value = ''
+}
+
+async function submitRating() {
+  const ticketId = ratingTarget.value?.ticket.id
+  if (!ticketId || !rating.value || ratingSending.value) return
+  ratingSending.value = true
   try {
-    await portalApi.rejectComplete(current.value.id)
-    await loadDetail(current.value.id)
-    await loadTickets()
+    await portalApi.feedback(ticketId, { rating: rating.value, feedback: ratingText.value.trim() })
+    ElMessage.success('评价已提交')
+    rating.value = 0
+    ratingText.value = ''
+    await loadConversations()
   } catch (error: any) {
-    ElMessage.error(error.message || '操作失败')
+    ElMessage.error(error.message || '评价失败')
+  } finally {
+    ratingSending.value = false
   }
 }
 
@@ -312,18 +261,9 @@ watch(
   },
 )
 
-watch(
-  () => chatState.open,
-  (open, wasOpen) => {
-    if (wasOpen && !open && input.value.trim()) {
-      saveCurrentDraft(false)
-    }
-  },
-)
-
 onUnmounted(() => {
   stopPolling()
-  const ticketId = current.value?.id
+  const ticketId = active.value?.ticket.id
   if (ticketId) {
     void portalApi.leaveTicket(ticketId).catch(() => undefined)
   }
@@ -340,67 +280,27 @@ onUnmounted(() => {
               <svg viewBox="0 0 24 24"><path d="m6 9 6 6 6-6" /></svg>
             </button>
             <div class="chat-heading">
-              <strong>{{ displayTitle }}</strong>
-              <span>{{ statusText }}</span>
+              <strong>在线客服</strong>
+              <span>{{ active ? statusLabels[active.ticket.status] || active.ticket.status : '发送消息即可开始新对话' }}</span>
             </div>
             <button
+              v-if="active"
               type="button"
-              class="chat-icon"
-              :aria-label="historyVisible ? '返回对话' : '我的工单'"
-              :title="historyVisible ? '返回对话' : '我的工单'"
-              @click="historyVisible ? (historyVisible = false) : openHistory()"
+              class="chat-icon danger"
+              aria-label="结束对话"
+              title="结束对话"
+              :disabled="closing"
+              @click="endConversation"
             >
-              <svg v-if="historyVisible" viewBox="0 0 24 24">
-                <path d="M20 11.5a7 7 0 0 1-10.2 6.2L4 19l1.3-5.8A7 7 0 1 1 20 11.5Z" />
-                <path d="M8.5 8.7h7M8.5 11.7h5" />
-              </svg>
-              <svg v-else viewBox="0 0 24 24">
-                <path d="M4 12a8 8 0 1 0 2.4-5.7" />
-                <path d="M4 5v4.5h4.5" />
-                <path d="M12 8v4l3 2" />
-              </svg>
+              <svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18" /></svg>
             </button>
           </header>
 
-          <div v-if="historyVisible" class="history-panel">
-            <div v-if="drafts.length" class="draft-section">
-              <div class="draft-heading">
-                <strong>草稿箱</strong>
-                <span>仅保存在当前登录浏览器，退出登录后清除</span>
-              </div>
-              <div v-for="draft in drafts" :key="draft.id" class="draft-card">
-                <button type="button" class="draft-main" @click="useDraft(draft)">
-                  <strong>{{ draft.title }}</strong>
-                  <span>{{ draft.content }}</span>
-                </button>
-                <button type="button" class="draft-delete" aria-label="删除草稿" @click="deleteDraft(draft)">×</button>
-              </div>
-            </div>
-            <div v-if="loading" class="loading-line">加载中...</div>
-            <button
-              v-for="ticket in tickets"
-              :key="ticket.id"
-              type="button"
-              class="history-card"
-              @click="chooseTicket(ticket)"
-            >
-              <div class="history-card-top">
-                <strong>{{ ticket.title }}</strong>
-                <span class="status-pill" :class="ticket.status.toLowerCase()">
-                  {{ statusLabels[ticket.status] || ticket.status }}
-                </span>
-              </div>
-              <span>{{ ticket.ticketNo }} · {{ typeLabels[ticket.ticketType] }} · {{ formatTime(ticket.lastMessageAt || ticket.updatedAt) }}</span>
-            </button>
-            <div v-if="!loading && !tickets.length" class="empty-state">
-              <strong>还没有工单记录</strong>
-              <span>发送第一条消息，客服会为你创建工单</span>
-            </div>
-          </div>
-
-          <div v-else class="conversation">
+          <div class="conversation">
             <div ref="messagesEl" class="message-list">
-              <div v-if="!current && !messages.length" class="chat-welcome">
+              <div v-if="loading" class="loading-line">加载中...</div>
+
+              <div v-if="!loading && !displayConversations.length" class="chat-welcome">
                 <div class="welcome-orbit">
                   <svg viewBox="0 0 24 24">
                     <path d="M4.8 13.3v-1.5a7.2 7.2 0 0 1 14.4 0v1.5" />
@@ -409,71 +309,64 @@ onUnmounted(() => {
                   </svg>
                 </div>
                 <h2>你好，我是 Living Frame 客服</h2>
-                <p>发送你的问题，我们会为你创建工单并安排在线客服。</p>
-                <div class="type-static">在线客服</div>
+                <p>先由智能客服为你解答；需要人工客服时，连续回复两次「人工」即可转接。</p>
                 <div class="suggestions">
                   <button type="button" @click="input = '如何修改登录密码？'">如何修改登录密码？</button>
                   <button type="button" @click="input = '我想了解工单处理进度'">我想了解工单处理进度</button>
                 </div>
               </div>
 
-              <div
-                v-for="message in messages"
-                :key="message.id"
-                class="bubble-row"
-                :class="message.senderType.toLowerCase()"
+              <section
+                v-for="item in displayConversations"
+                :key="item.ticket.id"
+                :id="`conversation-${item.ticket.id}`"
+                class="conversation-block"
               >
-                <div class="bubble-meta">
-                  <span>{{ message.senderType === 'SYSTEM' ? '系统' : message.senderName }}</span>
-                  <span>{{ formatTime(message.createdAt) }}</span>
+                <div class="conversation-divider">
+                  <span>{{ formatTime(item.ticket.createdAt) }}</span>
+                  <span class="status-pill" :class="item.ticket.status.toLowerCase()">
+                    {{ statusLabels[item.ticket.status] || item.ticket.status }}
+                  </span>
                 </div>
-                <div class="bubble">{{ message.content }}</div>
-              </div>
 
-              <div v-if="current?.status === 'WAIT_CONFIRM'" class="complete-card">
-                <strong>客服申请结束本次服务</strong>
-                <span>确认后工单才会结束并进入评价；如果还需要继续沟通，请选择“继续处理”。</span>
-                <div class="complete-actions">
-                  <button type="button" class="primary-button" @click="confirmCompletion">确认完成</button>
-                  <button type="button" class="ghost-button" @click="rejectCompletion">继续处理</button>
+                <div v-if="item.ticket.id === active?.ticket.id && queueText" class="queue-banner">
+                  {{ queueText }}
                 </div>
-              </div>
 
-              <div v-if="canRate" class="rating-card">
-                <strong>本次服务怎么样？</strong>
-                <span>你的评价会帮助我们做得更好</span>
-                <div class="stars">
-                  <button
-                    v-for="star in 5"
-                    :key="star"
-                    type="button"
-                    :class="{ active: star <= feedbackRating }"
-                    @click="feedbackRating = star"
-                  >★</button>
+                <div
+                  v-for="message in item.messages"
+                  :key="message.id"
+                  class="bubble-row"
+                  :class="message.senderType.toLowerCase()"
+                >
+                  <div class="bubble-meta">
+                    <span>{{ message.senderType === 'SYSTEM' ? '系统' : message.senderName }}</span>
+                    <span>{{ formatTime(message.createdAt) }}</span>
+                  </div>
+                  <div class="bubble">{{ message.content }}</div>
                 </div>
-                <el-input
-                  v-model="feedbackText"
-                  type="textarea"
-                  :rows="2"
-                  maxlength="1000"
-                  placeholder="补充评价（可选）"
-                  class="feedback-input"
-                />
-                <el-button type="primary" class="primary-button" :loading="feedbackSending" :disabled="!feedbackRating" @click="submitFeedback">
-                  提交评价
-                </el-button>
-              </div>
-              <div v-else-if="current?.status === 'ARCHIVED' && current?.rating" class="rated-tip">
-                已评价 {{ current.rating }} 分，感谢你的反馈 🌿
+
+                <div v-if="item.ticket.status === 'ARCHIVED'" class="conversation-end">
+                  <span>对话已结束 · {{ formatTime(item.ticket.closedAt) }}</span>
+                  <span v-if="item.ticket.rating" class="rated-score">
+                    评价 {{ item.ticket.rating }} 分
+                    <template v-if="item.ticket.feedback">：{{ item.ticket.feedback }}</template>
+                  </span>
+                  <span v-else class="rated-score muted">未评价，按 3 分计入</span>
+                </div>
+              </section>
+
+              <div v-if="pending" class="typing-row">
+                <span class="typing-dots"><i></i><i></i><i></i></span>
+                <span>智能客服正在输入…</span>
               </div>
             </div>
 
-            <footer v-if="current?.status !== 'ARCHIVED'" class="composer">
+            <footer class="composer">
               <div class="composer-top">
-                <span class="service-type-label">{{ typeLabels[type] }}</span>
-                <span v-if="current" class="ticket-label">{{ current.ticketNo }}</span>
-                <span v-else class="ticket-label">发送消息后创建工单</span>
-                <el-button link type="primary" class="save-draft-button" @click="saveCurrentDraft()">存草稿</el-button>
+                <span class="service-type-label">在线客服</span>
+                <span v-if="active" class="ticket-label">{{ active.ticket.ticketNo }}</span>
+                <span v-else class="ticket-label">发送消息后创建新对话</span>
               </div>
               <div class="composer-row">
                 <el-input
@@ -496,16 +389,43 @@ onUnmounted(() => {
                   <svg v-if="!sending" viewBox="0 0 24 24"><path d="m4 4 17 8-17 8 3.2-8L4 4Z" /><path d="M7.2 12H21" /></svg>
                 </el-button>
               </div>
-              <span class="composer-hint">工单未结束前不会创建新工单；结束后再次咨询会开启新工单</span>
-            </footer>
-            <footer v-else class="ended-footer">
-              <div>
-                <strong>该工单已结束</strong>
-                <span>继续咨询需要发起一个新工单</span>
-              </div>
-              <button type="button" class="primary-button" @click="newConversation">发起新工单</button>
+              <span class="composer-hint">向上滑动可以查看你之前的全部对话</span>
             </footer>
           </div>
+
+          <Transition name="rating-rise">
+            <div v-if="ratingTarget" class="rating-overlay">
+              <div class="rating-sheet">
+                <strong>本次对话感觉怎么样？</strong>
+                <span v-if="ratingAgents.length">评价对象：{{ ratingAgents.join('、') }}</span>
+                <span v-else>本次对话没有人工客服参与</span>
+                <div class="stars">
+                  <button
+                    v-for="star in 5"
+                    :key="star"
+                    type="button"
+                    :class="{ active: star <= rating }"
+                    :aria-label="`${star} 分`"
+                    @click="rating = star"
+                  >★</button>
+                </div>
+                <el-input
+                  v-model="ratingText"
+                  type="textarea"
+                  :rows="2"
+                  maxlength="1000"
+                  placeholder="补充评价（可选）"
+                  class="feedback-input"
+                />
+                <div class="rating-actions">
+                  <button type="button" class="ghost-button" @click="dismissRating">稍后再评</button>
+                  <el-button type="primary" class="primary-button" :loading="ratingSending" :disabled="!rating" @click="submitRating">
+                    提交评价
+                  </el-button>
+                </div>
+              </div>
+            </div>
+          </Transition>
         </section>
       </div>
     </Transition>
@@ -525,6 +445,7 @@ onUnmounted(() => {
 }
 
 .chat-sheet {
+  position: relative;
   display: flex;
   flex-direction: column;
   width: min(100%, 480px);
@@ -549,6 +470,9 @@ onUnmounted(() => {
   flex: 1;
   flex-direction: column;
   gap: 3px;
+  min-width: 0;
+  padding: 2px 6px;
+  text-align: left;
 }
 
 .chat-heading strong {
@@ -574,6 +498,15 @@ onUnmounted(() => {
   cursor: pointer;
 }
 
+.chat-icon.danger {
+  color: #d9534f;
+}
+
+.chat-icon:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
 .chat-icon svg {
   width: 18px;
   height: 18px;
@@ -595,6 +528,92 @@ onUnmounted(() => {
   flex: 1;
   padding: 18px 16px 8px;
   overflow-y: auto;
+}
+
+.conversation-block {
+  padding-bottom: 6px;
+}
+
+.conversation-divider {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  margin: 4px 0 14px;
+  color: #a0a9b8;
+  font-size: 9px;
+}
+
+.queue-banner {
+  margin-bottom: 12px;
+  padding: 8px 12px;
+  border: 1px solid #f3e6c8;
+  border-radius: 10px;
+  color: #8a6a2c;
+  background: #fff8e8;
+  font-size: 10px;
+  line-height: 1.6;
+}
+
+.conversation-end {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  margin: 6px 0 18px;
+  color: #a0a9b8;
+  font-size: 9px;
+}
+
+.rated-score {
+  color: #d49a16;
+}
+
+.rated-score.muted {
+  color: #a0a9b8;
+}
+
+.typing-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0 0 18px;
+  color: #9ba4b5;
+  font-size: 10px;
+}
+
+.typing-dots {
+  display: inline-flex;
+  gap: 3px;
+}
+
+.typing-dots i {
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: #b9c2d6;
+  animation: typing-bounce 1.2s ease-in-out infinite;
+}
+
+.typing-dots i:nth-child(2) {
+  animation-delay: 0.15s;
+}
+
+.typing-dots i:nth-child(3) {
+  animation-delay: 0.3s;
+}
+
+@keyframes typing-bounce {
+  0%,
+  60%,
+  100% {
+    opacity: 0.35;
+    transform: translateY(0);
+  }
+  30% {
+    opacity: 1;
+    transform: translateY(-2px);
+  }
 }
 
 .chat-welcome {
@@ -639,15 +658,6 @@ onUnmounted(() => {
   color: var(--portal-muted);
   font-size: 11px;
   line-height: 1.7;
-}
-
-.type-static {
-  margin-top: 14px;
-  padding: 5px 12px;
-  border-radius: 9px;
-  color: #4f6bfb;
-  background: #eef2ff;
-  font-size: 10px;
 }
 
 .suggestions {
@@ -717,90 +727,47 @@ onUnmounted(() => {
   font-size: 9px;
 }
 
-.rating-card {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  margin: 10px 0 16px;
-  padding: 14px;
-  border: 1px solid #ebe6ff;
-  border-radius: 15px;
-  background: #fbfaff;
+.bubble-row.ai .bubble {
+  border-color: #dfe5ff;
+  background: #f6f8ff;
 }
 
-.complete-card {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  margin: 10px 0 16px;
-  padding: 14px;
-  border: 1px solid #f0dfb8;
-  border-radius: 15px;
-  background: #fffbf0;
-}
-
-.complete-card strong {
-  color: #72552a;
-  font-size: 12px;
-}
-
-.complete-card span {
-  color: #9b8868;
-  font-size: 10px;
-  line-height: 1.6;
-}
-
-.complete-actions {
-  display: flex;
-  gap: 8px;
-  justify-content: flex-end;
-}
-
-.complete-card .primary-button,
-.complete-card .ghost-button {
-  height: 34px;
-  padding: 0 12px;
-  font-size: 10px;
-}
-
-.rating-card strong {
-  color: #3f356d;
-  font-size: 12px;
-}
-
-.rating-card span {
-  color: #988fae;
-  font-size: 10px;
-}
-
-.stars {
-  display: flex;
-  gap: 3px;
-}
-
-.stars button {
-  padding: 0;
-  border: 0;
-  color: #ddd6ed;
-  background: transparent;
-  font-size: 26px;
-  line-height: 1;
-  cursor: pointer;
-}
-
-.stars button.active {
-  color: #f4b740;
-}
-
-.feedback-input :deep(.el-textarea__inner) {
-  padding: 9px 11px;
-  border: 1px solid #e9e4f5;
-  border-radius: 10px;
-  color: #4b435f;
+.composer {
+  padding: 8px 14px calc(12px + env(safe-area-inset-bottom, 0px));
+  border-top: 1px solid var(--portal-line);
   background: #ffffff;
-  box-shadow: none;
-  resize: none;
-  font-size: 11px;
+}
+
+.composer-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 1px 2px 7px;
+}
+
+.service-type-label {
+  padding: 3px 8px;
+  border-radius: 6px;
+  color: #4f6bfb;
+  background: #eef2ff;
+  font-size: 9px;
+}
+
+.ticket-label {
+  overflow: hidden;
+  max-width: 60%;
+  color: #a0a9b8;
+  font-family: "SFMono-Regular", Consolas, monospace;
+  font-size: 9px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.composer-row {
+  display: flex;
+  align-items: flex-end;
+  gap: 8px;
 }
 
 .composer-row .chat-composer-input {
@@ -840,138 +807,6 @@ onUnmounted(() => {
   box-shadow: none;
 }
 
-.rating-card .primary-button {
-  align-self: flex-end;
-  height: 36px;
-  padding: 0 15px;
-  font-size: 11px;
-}
-
-.rated-tip {
-  padding: 10px 12px;
-  border-radius: 11px;
-  color: #5f8a70;
-  background: #effaf2;
-  font-size: 10px;
-  text-align: center;
-}
-
-.composer {
-  padding: 8px 14px calc(12px + env(safe-area-inset-bottom, 0px));
-  border-top: 1px solid var(--portal-line);
-  background: #ffffff;
-}
-
-.composer-top {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  padding: 1px 2px 7px;
-}
-
-.service-type-label {
-  padding: 3px 8px;
-  border-radius: 6px;
-  color: #4f6bfb;
-  background: #eef2ff;
-  font-size: 9px;
-}
-
-.ticket-label {
-  overflow: hidden;
-  max-width: 55%;
-  color: #a0a9b8;
-  font-family: "SFMono-Regular", Consolas, monospace;
-  font-size: 9px;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.save-draft-button {
-  margin-left: auto;
-  padding: 3px 0 3px 8px;
-  border: 0;
-  color: #4f6bfb;
-  background: transparent;
-  font-size: 9px;
-  cursor: pointer;
-}
-
-.draft-section {
-  margin-bottom: 16px;
-}
-
-.draft-heading {
-  display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  margin-bottom: 8px;
-}
-
-.draft-heading strong {
-  color: #3d4960;
-  font-size: 12px;
-}
-
-.draft-heading span {
-  color: #a0a9b8;
-  font-size: 9px;
-}
-
-.draft-card {
-  display: flex;
-  align-items: stretch;
-  gap: 6px;
-  margin-bottom: 7px;
-  border: 1px dashed #dce2ee;
-  border-radius: 12px;
-  background: #fbfcff;
-}
-
-.draft-main {
-  display: flex;
-  flex: 1;
-  flex-direction: column;
-  gap: 4px;
-  min-width: 0;
-  padding: 10px 11px;
-  border: 0;
-  background: transparent;
-  text-align: left;
-  cursor: pointer;
-}
-
-.draft-main strong {
-  overflow: hidden;
-  color: #3d4960;
-  font-size: 11px;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.draft-main span {
-  overflow: hidden;
-  color: #9aa3b5;
-  font-size: 9px;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.draft-delete {
-  width: 32px;
-  border: 0;
-  color: #b7bfcc;
-  background: transparent;
-  font-size: 18px;
-  cursor: pointer;
-}
-
-.composer-row {
-  display: flex;
-  align-items: flex-end;
-  gap: 8px;
-}
-
 .send-button svg {
   width: 19px;
   height: 19px;
@@ -990,113 +825,11 @@ onUnmounted(() => {
   text-align: center;
 }
 
-.ended-footer {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  padding: 14px 16px calc(16px + env(safe-area-inset-bottom, 0px));
-  border-top: 1px solid var(--portal-line);
-  background: #ffffff;
-}
-
-.ended-footer > div {
-  display: flex;
-  flex: 1;
-  flex-direction: column;
-  gap: 3px;
-}
-
-.ended-footer strong {
-  color: #4b5563;
-  font-size: 11px;
-}
-
-.ended-footer span {
-  color: #9aa3b5;
-  font-size: 9px;
-}
-
-.ended-footer .primary-button {
-  height: 36px;
-  padding: 0 13px;
-  font-size: 10px;
-}
-
-.history-panel {
-  flex: 1;
-  padding: 16px;
-  overflow-y: auto;
-}
-
-.history-heading {
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 12px;
-  margin-bottom: 12px;
-}
-
-.history-heading strong {
-  display: block;
-  color: #182235;
-  font-size: 14px;
-}
-
-.history-heading span {
-  display: block;
-  margin-top: 4px;
-  color: var(--portal-muted);
-  font-size: 10px;
-}
-
-.text-button {
-  padding: 4px;
-  border: 0;
-  color: #4f6bfb;
-  background: transparent;
-  font-size: 11px;
-  cursor: pointer;
-}
-
 .loading-line {
-  padding: 30px 0;
+  padding: 20px 0;
   color: var(--portal-muted);
   font-size: 11px;
   text-align: center;
-}
-
-.history-card {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  width: 100%;
-  margin-bottom: 8px;
-  padding: 12px 13px;
-  border: 1px solid #e9edf4;
-  border-radius: 13px;
-  background: #ffffff;
-  text-align: left;
-  cursor: pointer;
-}
-
-.history-card-top {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-}
-
-.history-card strong {
-  overflow: hidden;
-  color: #263042;
-  font-size: 12px;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.history-card > span {
-  color: #9aa4b4;
-  font-size: 9px;
 }
 
 .status-pill {
@@ -1114,9 +847,124 @@ onUnmounted(() => {
   background: #eef2ff;
 }
 
+.status-pill.ai_serving {
+  color: #7658ff;
+  background: #f2efff;
+}
+
+.status-pill.pending {
+  color: #8a6a2c;
+  background: #fff8e8;
+}
+
 .status-pill.archived {
   color: #5f8a70;
   background: #effaf2;
+}
+
+.rating-overlay {
+  position: absolute;
+  inset: 0;
+  z-index: 10;
+  display: flex;
+  align-items: flex-end;
+  background: rgba(23, 32, 51, 0.35);
+}
+
+.rating-sheet {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  width: 100%;
+  padding: 18px 16px calc(18px + env(safe-area-inset-bottom, 0px));
+  border-radius: 22px 22px 0 0;
+  background: #ffffff;
+  box-shadow: 0 -16px 40px rgba(24, 40, 75, 0.22);
+}
+
+.rating-sheet strong {
+  color: #182235;
+  font-size: 14px;
+}
+
+.rating-sheet > span {
+  color: #8d96a8;
+  font-size: 10px;
+}
+
+.stars {
+  display: flex;
+  gap: 6px;
+  padding: 4px 0;
+}
+
+.stars button {
+  padding: 0;
+  border: 0;
+  color: #ddd6ed;
+  background: transparent;
+  font-size: 30px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.stars button.active {
+  color: #f4b740;
+}
+
+.feedback-input :deep(.el-textarea__inner) {
+  padding: 9px 11px;
+  border: 1px solid #e9e4f5;
+  border-radius: 10px;
+  color: #4b435f;
+  background: #ffffff;
+  box-shadow: none;
+  resize: none;
+  font-size: 11px;
+}
+
+.rating-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 10px;
+}
+
+.ghost-button {
+  height: 36px;
+  padding: 0 12px;
+  border: 1px solid #e7ecf4;
+  border-radius: 10px;
+  color: #7c8799;
+  background: #ffffff;
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.rating-actions .primary-button {
+  height: 36px;
+  padding: 0 15px;
+  font-size: 11px;
+}
+
+.rating-rise-enter-active,
+.rating-rise-leave-active {
+  transition: opacity 0.18s ease;
+}
+
+.rating-rise-enter-active .rating-sheet,
+.rating-rise-leave-active .rating-sheet {
+  transition: transform 0.22s ease;
+}
+
+.rating-rise-enter-from,
+.rating-rise-leave-to {
+  opacity: 0;
+}
+
+.rating-rise-enter-from .rating-sheet,
+.rating-rise-leave-to .rating-sheet {
+  transform: translateY(100%);
 }
 
 .chat-fade-enter-active,

@@ -1,106 +1,46 @@
 <script setup lang="ts">
-import { onMounted, onUnmounted, reactive, ref } from 'vue'
+import { onMounted, reactive, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { portalApi } from '../api'
-import { getApiBase, setApiBase } from '../apiBase'
+import SliderCaptcha from '../components/SliderCaptcha.vue'
 import { login, session } from '../session'
 
 const route = useRoute()
 const router = useRouter()
-const form = reactive({ username: '', password: '', captchaCode: '' })
-const settingsVisible = ref(false)
-const apiBaseInput = ref('')
-const settingsError = ref('')
-const captcha = reactive({
-  id: '',
-  image: '',
-  remaining: 0,
-  expiresAt: 0,
-  expiresAtText: '',
-  expired: false,
-})
+const form = reactive({ username: '', password: '' })
+const captcha = ref(emptyCaptcha())
+const captchaVisible = ref(false)
+const captchaDisabled = ref(false)
 const captchaLoading = ref(false)
 const error = ref('')
-let captchaTimer = null
 
-function pad(value) {
-  return String(value).padStart(2, '0')
-}
-
-function stopCaptchaTimer() {
-  if (captchaTimer) {
-    window.clearInterval(captchaTimer)
-    captchaTimer = null
+function emptyCaptcha() {
+  return {
+    captchaId: '',
+    width: 300,
+    height: 150,
+    background: '',
+    piece: '',
+    pieceY: 0,
+    pieceWidth: 60,
+    pieceHeight: 60,
   }
 }
 
-function tickCaptcha() {
-  if (!captcha.expiresAt) return
-  const remaining = Math.max(0, Math.ceil((captcha.expiresAt - Date.now()) / 1000))
-  captcha.remaining = remaining
-  if (remaining <= 0) {
-    captcha.expired = true
-    stopCaptchaTimer()
-    void loadCaptcha(true)
-  }
-}
-
-function startCaptchaCountdown(seconds) {
-  stopCaptchaTimer()
-  const total = Number(seconds) || 0
-  if (total <= 0) {
-    captcha.remaining = 0
-    captcha.expiresAt = 0
-    captcha.expiresAtText = ''
-    captcha.expired = false
+async function loadCaptcha() {
+  if (captchaLoading.value) {
     return
   }
-  captcha.expiresAt = Date.now() + total * 1000
-  const expires = new Date(captcha.expiresAt)
-  captcha.expiresAtText = `${pad(expires.getHours())}:${pad(expires.getMinutes())}:${pad(expires.getSeconds())}`
-  captcha.expired = false
-  tickCaptcha()
-  captchaTimer = window.setInterval(tickCaptcha, 1000)
-}
-
-async function loadCaptcha(auto = false) {
   captchaLoading.value = true
-  if (auto) {
-    captcha.remaining = 0
-  }
   try {
     const data = await portalApi.captcha()
-    captcha.id = data.captchaId
-    captcha.image = data.image
-    startCaptchaCountdown(data.expiresIn)
+    captcha.value = data
+    captchaDisabled.value = data.captchaId === 'disabled' && !data.background
   } catch {
-    error.value = '验证码获取失败，请点击刷新'
+    captcha.value = emptyCaptcha()
   } finally {
     captchaLoading.value = false
   }
-}
-
-function fillDemo() {
-  form.username = 'biz01'
-  form.password = 'Biz@123'
-  form.captchaCode = ''
-}
-
-function openSettings() {
-  apiBaseInput.value = getApiBase()
-  settingsError.value = ''
-  settingsVisible.value = true
-}
-
-function saveSettings() {
-  const value = apiBaseInput.value.trim()
-  if (!value || (!value.startsWith('/') && !/^https?:\/\//i.test(value))) {
-    settingsError.value = '请输入以 / 或 http(s):// 开头的 API 地址'
-    return
-  }
-  setApiBase(value)
-  settingsVisible.value = false
-  window.location.reload()
 }
 
 async function submit() {
@@ -109,34 +49,35 @@ async function submit() {
     error.value = '请输入账号和密码'
     return
   }
-  if (!captcha.id) {
-    error.value = '请先获取验证码'
+  if (captchaDisabled.value) {
+    await doLogin(0)
     return
   }
-  if (captcha.expired || (captcha.expiresAt && Date.now() >= captcha.expiresAt)) {
-    error.value = '验证码已失效，请点击刷新'
-    form.captchaCode = ''
-    await loadCaptcha()
-    return
-  }
+  captchaVisible.value = true
+  await loadCaptcha()
+}
+
+function handleCaptchaSuccess(payload) {
+  captchaVisible.value = false
+  void doLogin(payload.x)
+}
+
+async function doLogin(captchaX) {
   try {
     await login({
       username: form.username.trim(),
       password: form.password,
-      captchaId: captcha.id,
-      captchaCode: form.captchaCode.trim(),
+      captchaId: captcha.value.captchaId,
+      captchaX,
     })
     const redirect = typeof route.query.redirect === 'string' ? route.query.redirect : '/'
     router.replace(redirect)
   } catch (err) {
     error.value = err.message || '登录失败'
-    form.captchaCode = ''
-    await loadCaptcha()
   }
 }
 
 onMounted(loadCaptcha)
-onUnmounted(stopCaptchaTimer)
 </script>
 
 <template>
@@ -183,43 +124,6 @@ onUnmounted(stopCaptchaTimer)
             placeholder="请输入登录密码"
           />
         </div>
-        <div class="field">
-          <label for="portal-captcha">验证码</label>
-          <div class="captcha-row">
-            <el-input
-              id="portal-captcha"
-              v-model="form.captchaCode"
-              class="captcha-input"
-              size="large"
-              maxlength="8"
-              autocomplete="off"
-              placeholder="请输入验证码"
-            />
-            <button
-              type="button"
-              class="captcha-image"
-              :class="{ expired: captcha.expired }"
-              title="点击验证码刷新"
-              aria-label="点击验证码刷新"
-              :disabled="captchaLoading"
-              @click="loadCaptcha()"
-            >
-              <img v-if="captcha.image" :src="captcha.image" alt="验证码，点击刷新" />
-              <span v-else>{{ captchaLoading ? '正在刷新' : '获取' }}</span>
-            </button>
-          </div>
-          <div v-if="captchaLoading || captcha.image || captcha.expired" class="captcha-meta">
-            <span class="captcha-countdown" :class="{ 'is-expiring': !captchaLoading && captcha.remaining <= 10 }">
-              <template v-if="captchaLoading">正在刷新验证码…</template>
-              <template v-else-if="!captcha.image">验证码获取失败，请点击刷新</template>
-              <template v-else-if="captcha.remaining > 0">
-                验证码将在 <strong>{{ captcha.remaining }}</strong> 秒后失效
-              </template>
-              <template v-else>验证码已失效，正在自动刷新…</template>
-            </span>
-          </div>
-        </div>
-
         <p v-if="error" class="login-error">{{ error }}</p>
 
         <el-button type="primary" native-type="submit" class="login-button" :loading="session.loading">
@@ -227,26 +131,34 @@ onUnmounted(stopCaptchaTimer)
           <svg v-if="!session.loading" viewBox="0 0 24 24"><path d="M5 12h13M13 6l6 6-6 6" /></svg>
         </el-button>
       </form>
-
-      <button type="button" class="demo-link" @click="fillDemo">使用演示账号 biz01 / Biz@123</button>
-      <button type="button" class="server-settings-link" @click="openSettings">服务器设置</button>
     </section>
 
     <el-dialog
-      v-model="settingsVisible"
-      title="服务器设置"
-      width="330px"
+      v-model="captchaVisible"
+      title="完成验证"
+      width="340px"
       align-center
-      class="server-settings-dialog"
+      class="captcha-dialog"
       :close-on-click-modal="false"
     >
-      <p class="settings-tip">输入门户后端 API 地址。例如：http://120.26.36.225:7369/api</p>
-      <el-input v-model="apiBaseInput" size="large" placeholder="/api 或 http://192.168.1.10:8080/api" />
-      <span v-if="settingsError" class="settings-error">{{ settingsError }}</span>
-      <template #footer>
-        <el-button @click="settingsVisible = false">取消</el-button>
-        <el-button type="primary" @click="saveSettings">保存并刷新</el-button>
+      <template #header>
+        <div class="captcha-head">
+          <strong>完成验证</strong>
+          <span>验证通过后立即为你登录</span>
+        </div>
       </template>
+      <SliderCaptcha
+        v-if="captcha.background"
+        :captcha="captcha"
+        :verify="portalApi.verifyCaptcha"
+        :disabled="captchaLoading || session.loading"
+        @success="handleCaptchaSuccess"
+        @refresh="loadCaptcha"
+      />
+      <div v-else class="captcha-placeholder">
+        <span>{{ captchaLoading ? '正在加载验证…' : '验证加载失败' }}</span>
+        <button type="button" :disabled="captchaLoading" @click="loadCaptcha()">重新加载</button>
+      </div>
     </el-dialog>
 
     <p class="login-footer">Living Frame · 安全登录</p>
@@ -386,18 +298,6 @@ onUnmounted(stopCaptchaTimer)
   font-size: 10px;
 }
 
-.captcha-row {
-  display: flex;
-  align-items: stretch;
-  gap: 8px;
-}
-
-.captcha-row .captcha-input {
-  flex: 1;
-  min-width: 0;
-}
-
-.captcha-row :deep(.el-input__wrapper),
 .field :deep(.el-input__wrapper) {
   min-height: 48px;
   padding: 0 14px;
@@ -407,13 +307,11 @@ onUnmounted(stopCaptchaTimer)
   box-shadow: none;
 }
 
-.captcha-row :deep(.el-input__wrapper.is-focus),
 .field :deep(.el-input__wrapper.is-focus) {
   border-color: #b9c6ff;
   box-shadow: 0 0 0 4px rgba(79, 107, 251, 0.08);
 }
 
-.captcha-row :deep(.el-input__inner),
 .field :deep(.el-input__inner) {
   height: 46px;
   padding: 0;
@@ -425,51 +323,27 @@ onUnmounted(stopCaptchaTimer)
   font-size: 13px;
 }
 
-.captcha-image {
-  display: grid;
-  place-items: center;
-  width: 120px;
+.captcha-placeholder {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
   height: 48px;
-  flex: 0 0 120px;
-  overflow: hidden;
-  padding: 2px;
-  border: 1px solid #e5eaf2;
-  border-radius: 13px;
-  background: #ffffff;
-  cursor: pointer;
-}
-
-.captcha-image.expired {
-  opacity: 0.55;
-}
-
-.captcha-image img {
-  display: block;
-  width: 100%;
-  height: 100%;
-  object-fit: contain;
-}
-
-.captcha-image span {
+  padding: 0 14px;
+  border: 1px dashed #e5eaf2;
+  border-radius: 14px;
   color: #8d96a8;
-  font-size: 9px;
+  font-size: 10px;
 }
 
-.captcha-meta {
-  margin-top: 5px;
-  padding: 0 2px;
-  color: #a0a9b8;
-  font-size: 9px;
-}
-
-.captcha-countdown strong {
-  color: #4f6bfb;
-  font-variant-numeric: tabular-nums;
-}
-
-.captcha-countdown.is-expiring,
-.captcha-countdown.is-expiring strong {
-  color: #d97706;
+.captcha-placeholder button {
+  padding: 4px 10px;
+  border: 1px solid #e5eaf2;
+  border-radius: 10px;
+  color: #5d6678;
+  background: #ffffff;
+  font-size: 10px;
+  cursor: pointer;
 }
 
 .login-error {
@@ -514,67 +388,6 @@ onUnmounted(stopCaptchaTimer)
   opacity: 0.6;
 }
 
-.demo-link {
-  display: block;
-  width: 100%;
-  margin-top: 13px;
-  padding: 2px;
-  border: 0;
-  color: #8792a5;
-  background: transparent;
-  font-size: 9px;
-  text-align: center;
-  cursor: pointer;
-}
-
-.server-settings-link {
-  display: block;
-  width: 100%;
-  margin-top: 8px;
-  padding: 2px;
-  border: 0;
-  color: #b0b8c4;
-  background: transparent;
-  font-size: 9px;
-  text-align: center;
-  cursor: pointer;
-}
-
-:global(.server-settings-dialog) {
-  border-radius: 20px;
-}
-
-:global(.server-settings-dialog .el-dialog__header) {
-  padding: 20px 20px 0;
-}
-
-:global(.server-settings-dialog .el-dialog__title) {
-  color: #172033;
-  font-size: 17px;
-}
-
-:global(.server-settings-dialog .el-dialog__body) {
-  padding: 12px 20px 4px;
-}
-
-:global(.server-settings-dialog .el-dialog__footer) {
-  padding: 8px 20px 18px;
-}
-
-.settings-tip {
-  margin: 0 0 12px;
-  color: #8d96a8;
-  font-size: 10px;
-  line-height: 1.6;
-}
-
-.settings-error {
-  display: block;
-  margin-top: 6px;
-  color: #c45b5b;
-  font-size: 9px;
-}
-
 .login-footer {
   position: relative;
   z-index: 2;
@@ -584,5 +397,46 @@ onUnmounted(stopCaptchaTimer)
   font-size: 9px;
   letter-spacing: 0.08em;
   text-align: center;
+}
+
+.captcha-head {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  padding: 0 30px;
+  text-align: center;
+}
+
+.captcha-head strong {
+  color: #172033;
+  font-size: 18px;
+  font-weight: 700;
+}
+
+.captcha-head span {
+  color: #8e98aa;
+  font-size: 12px;
+}
+
+:global(.captcha-dialog.el-dialog) {
+  max-width: calc(100vw - 32px);
+  padding: 0;
+  overflow: hidden;
+  border-radius: 24px;
+}
+
+:global(.captcha-dialog .el-dialog__header) {
+  padding: 26px 20px 0;
+  margin-right: 0;
+}
+
+:global(.captcha-dialog .el-dialog__headerbtn) {
+  top: 18px;
+  right: 14px;
+}
+
+:global(.captcha-dialog .el-dialog__body) {
+  padding: 18px 20px 24px;
 }
 </style>

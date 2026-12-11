@@ -194,7 +194,7 @@ onMounted(loadData)
       <div class="current-copy">
         <span class="current-label">当前默认模型</span>
         <strong>{{ status.providerName }} · {{ status.model }}</strong>
-        <span class="current-meta">Key 已配置，可直接使用 AI 对话和 Agent</span>
+        <span class="current-meta">Key 已配置，可直接使用 AI 对话</span>
       </div>
       <el-tag type="success" effect="plain" round>已启用</el-tag>
       <el-button type="primary" plain @click="$router.push('/ai/chat')">去对话</el-button>
